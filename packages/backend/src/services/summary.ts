@@ -142,7 +142,9 @@ export function buildSummary(
   // Reviews: pending, and requested fixes without a response.
   const reviews = docs<ReviewRequest>(
     ctx.db.all(
-      "SELECT doc FROM reviews WHERE project_id = ? AND status != 'cancelled' ORDER BY rowid",
+      // Not what was read of a chat's changes: that is the chat's own, and shown there.
+      `SELECT doc FROM reviews WHERE project_id = ? AND status != 'cancelled'
+         AND id NOT IN (SELECT review_id FROM chat_reviews) ORDER BY rowid`,
       pid,
     ),
   );

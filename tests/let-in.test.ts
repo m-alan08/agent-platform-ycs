@@ -4,6 +4,7 @@
  * teammate, as a teammate who was not let in, and as a stranger.
  */
 import { afterEach, expect, it } from 'vitest';
+import { MAX_GUEST_MESSAGES_PER_DAY } from '../packages/backend/src/services/chats';
 import { channelWorld } from './channel-world';
 
 let w: Awaited<ReturnType<typeof channelWorld>>;
@@ -256,7 +257,7 @@ it('walks every route of a chat as who was let in, a teammate and a stranger', a
 
   // It is kept as theirs, and the owner's AI is told that it is not its person who asks.
   const told = (await w.answer(x.annBot, {
-    ok: { reply: 'On Monday.', remember: ['Wes runs it'] },
+    ok: { reply: 'On Monday.', remember: ['Wes runs it'], proposal: 'Sales start on Mondays' },
   }))!;
   expect(told.prompt).toContain(
     '[Teammate] wes, let into this chat: Which day does the sale start?',
@@ -268,6 +269,14 @@ it('walks every route of a chat as who was let in, a teammate and a stranger', a
   expect(told.prompt).not.toContain('ANNSMEMORY');
   expect(told.prompt).not.toContain('"remember"');
   expect(JSON.stringify(await x.ann.api.personMemory(x.ann.id))).not.toContain('Wes runs it');
+  // Nor is a line for the project's guide kept from an answer to what a teammate wrote.
+  expect(
+    (await x.ann.api.getChat(shared.chat.id)).entries.findLast((e) => e.type === 'answer'),
+  ).not.toHaveProperty('proposal');
+  expect(w.s.app.db.all('SELECT * FROM guide_proposals WHERE chat_id = ?', shared.chat.id)).toEqual(
+    [],
+  );
+  expect(JSON.stringify(await x.ann.api.getRun(told.runId))).not.toContain('Sales start on');
   const after = await x.writer.api.getChat(shared.chat.id);
   expect(after.chat).toMatchObject({ guest: 'write', ownerId: x.ann.id });
   expect(after.chat).not.toHaveProperty('letIn');
@@ -282,7 +291,12 @@ it('walks every route of a chat as who was let in, a teammate and a stranger', a
   await w.answer(x.annBot, { ok: { reply: 'Still Monday.' } });
   // The owner's own next message is hers again, with what is hers.
   await x.ann.api.sendToChat(shared.chat.id, { as: x.ann.as, text: 'And the end?' });
-  const own = (await w.answer(x.annBot))!;
+  const own = (await w.answer(x.annBot, {
+    ok: { reply: 'On Friday.', proposal: 'Sales end on Fridays' },
+  }))!;
+  expect(
+    (await x.ann.api.getChat(shared.chat.id)).entries.findLast((e) => e.type === 'answer'),
+  ).toMatchObject({ proposal: 'Sales end on Fridays' });
   expect(own.prompt).toContain('Person: And the end?');
   expect(own.prompt).toContain('ANNSMEMORY');
   expect(own.prompt).toContain('[Teammate] wes, let into this chat:');
@@ -351,4 +365,40 @@ it('ends when the owner says so, when the teammate goes, and when they leave the
 
   // The founder reads the organisation's chats as before, and is nobody's guest.
   expect((await x.fay.api.getChat(chat.id)).chat).not.toHaveProperty('guest');
+});
+
+it('a teammate who was let in writes so many messages a day in a chat, and no more', async () => {
+  const x = await world();
+  const { chat } = await x.start('Plan the sale');
+  await x.ann.api.letIn(chat.id, { as: x.ann.as, to: x.writer.id, write: true });
+  const send = (p: typeof x.ann, text: string) => p.api.sendToChat(chat.id, { as: p.as, text });
+  await send(x.writer, 'One');
+  await w.answer(x.annBot, { ok: { reply: 'Yes.' } });
+  // As if the day had been a long one: each was answered by the owner's AI, on the owner's plan.
+  const [first] = w.s.app.db.all<{ doc: string }>(
+    "SELECT doc FROM chat_messages WHERE chat_id = ? AND json_extract(doc, '$.by') = ?",
+    ...[chat.id, x.writer.id],
+  );
+  const written = (n: number, at: string) => {
+    for (let i = 0; i < n; i++)
+      w.s.app.db.run(
+        'INSERT INTO chat_messages (chat_id, doc) VALUES (?, ?)',
+        ...[chat.id, JSON.stringify({ ...JSON.parse(first!.doc), id: `m${at}${i}`, at })],
+      );
+  };
+  // Yesterday's do not count.
+  written(40, new Date(Date.now() - 25 * 3_600_000).toISOString());
+  written(MAX_GUEST_MESSAGES_PER_DAY - 2, new Date(Date.now() - 3_600_000).toISOString());
+  await send(x.writer, 'The last one');
+  await w.answer(x.annBot, { ok: { reply: 'Yes.' } });
+  await expect(send(x.writer, 'One more')).rejects.toMatchObject({
+    status: 429,
+    message: expect.stringMatching(/30 messages in this chat today.*owner’s plan/),
+  });
+  const entries = async () => (await x.ann.api.getChat(chat.id)).entries;
+  expect((await entries()).some((e) => e.type === 'message' && e.text === 'One more')).toBe(false);
+  expect(await w.answer(x.annBot, { ok: { reply: 'Never.' } })).toBeUndefined();
+  // Its owner writes as much as they like: it is their plan.
+  await send(x.ann, 'Mine');
+  expect((await w.answer(x.annBot, { ok: { reply: 'Yours.' } }))?.runId).toBeTruthy();
 });

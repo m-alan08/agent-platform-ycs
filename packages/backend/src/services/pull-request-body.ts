@@ -18,7 +18,7 @@ const CLAIM_CHARS = 700;
 const block = (s: string) => ['````text', s.replace(/`{3,}/g, "'''"), '````'].join('\n');
 const cut = (s: string, most: number) =>
   s.length > most ? `${s.slice(0, most).trimEnd()} […]` : s;
-const code = (s: string) => `\`${s.replace(/[`\r\n]/g, ' ')}\``;
+const code = (s: string) => `\`${s.replace(/[`\r\n\v\f\u0085\u2028\u2029]/g, ' ')}\``;
 const some = (files: string[], total = files.length) =>
   files.slice(0, FILES).map(code).join(', ') + (total > FILES ? ` and ${total - FILES} more` : '');
 

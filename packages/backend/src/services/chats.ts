@@ -1287,7 +1287,7 @@ function withChoice(
 // --- what the AI is told
 
 /** Whatever can end a line, for a model or a terminal. */
-const BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;
+export const BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/g;
 /** Text of somebody else within the prompt: every further line is indented, so none starts one. */
 const quoted = (s: string) => s.replace(BREAK, '\n    ');
 const oneLine = (s: string) => s.replace(BREAK, ' ');
@@ -2322,10 +2322,11 @@ const ISSUE_CHARS = 6_000;
 export function withIssue(text: string, issue: ChatIssue & { body: string }): string {
   const quote = (s: string) =>
     s
-      .split('\n')
+      .split(BREAK)
       .map((l) => `> ${l}`.trimEnd())
       .join('\n');
-  const body = redactSecrets(issue.body.replace(/\r\n?/g, '\n').trim()).text;
+  // Every kind of line end is one: none of them begins a line outside the quote.
+  const body = redactSecrets(issue.body.replace(BREAK, '\n').trim()).text;
   const whole = (room: number) =>
     [
       text || `Do issue #${issue.number}.`,
@@ -2489,6 +2490,9 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
  * of AI or model, no new version of an earlier message. The owner's AI answers, as the owner chose
  * it, on the owner's plan. The message is kept as the teammate's, and its AI is told so.
  */
+/** How many messages a day a teammate who was let in writes in one chat: its owner's plan answers them. */
+export const MAX_GUEST_MESSAGES_PER_DAY = 30;
+
 function sayAsGuest(ctx: Ctx, id: string, req: Said): ChatDetail {
   const c = chatRecord(ctx, id);
   const { as, text, ...more } = req;
@@ -2496,6 +2500,19 @@ function sayAsGuest(ctx: Ctx, id: string, req: Said): ChatDetail {
     throw forbidden('in a chat you were let into, you can only write a message');
   if (!text) throw invalid('Write something.');
   assertNoSecrets({ message: text });
+  const { n: today } = ctx.db.get<{ n: number }>(
+    `SELECT count(*) AS n FROM chat_messages WHERE chat_id = ?
+       AND json_extract(doc, '$.by') = ? AND json_extract(doc, '$.at') > ?`,
+    c.id,
+    as.id,
+    new Date(ctx.now().getTime() - 24 * 3_600_000).toISOString(),
+  )!;
+  if (today >= MAX_GUEST_MESSAGES_PER_DAY)
+    throw new AppError(
+      'rate_limited',
+      `You wrote ${MAX_GUEST_MESSAGES_PER_DAY} messages in this chat today, and its owner’s plan answers them. Write again tomorrow.`,
+      429,
+    );
   const last = latestRun(ctx, c);
   if (last && (isUnderWay(ctx, last) || last.status === 'paused'))
     throw new AppError('conflict', 'Wait for the answer.', 409);

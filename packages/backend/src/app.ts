@@ -1696,6 +1696,26 @@ export function createApp(opts: AppOptions) {
       // Whom its owner let in is asked each time: that can end at any moment.
       return !owner || readsChatsOf(owner, principal) || mayReadChat(ctx, chatId, principal);
     };
+    const reviewChats = new Map<string, string | null>();
+    /**
+     * A review of a chat's changes, or the run that reads them, is the chat's own. Which chat it
+     * belongs to is settled before the first news of it, and never changes.
+     */
+    const ofReadableReview = (type: string, id: string) => {
+      if (!reviewChats.has(id))
+        reviewChats.set(
+          id,
+          db.get<{ chat_id: string }>(
+            type === 'run.updated'
+              ? `SELECT v.chat_id FROM runs r JOIN chat_reviews v
+                   ON v.review_id = json_extract(r.doc, '$.workspace.reviewRequestId') WHERE r.id = ?`
+              : 'SELECT chat_id FROM chat_reviews WHERE review_id = ?',
+            id,
+          )?.chat_id ?? null,
+        );
+      const chatId = reviewChats.get(id);
+      return !chatId || ofReadableChat(chatId);
+    };
     const write = (e: {
       seq: number;
       type: string;
@@ -1710,6 +1730,13 @@ export function createApp(opts: AppOptions) {
       if (e.type === 'chat.parts' && principal?.kind === 'agent') return;
       if (e.type === 'chat.live' && principal?.kind === 'agent') e = { ...e, data: undefined };
       if (principal && e.type.startsWith('chat.') && e.entityId && !ofReadableChat(e.entityId))
+        return;
+      if (
+        principal &&
+        (e.type === 'run.updated' || e.type.startsWith('review.')) &&
+        e.entityId &&
+        !ofReadableReview(e.type, e.entityId)
+      )
         return;
       if (principal && e.projectId && !accessibleProjectIds(db, principal)!.has(e.projectId))
         return;

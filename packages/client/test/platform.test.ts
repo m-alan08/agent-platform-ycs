@@ -152,8 +152,38 @@ describe('starting a program', () => {
       bin: 'C:\\Tools\\codex.exe',
       args: ['exec'],
     });
-    // Not there: starting it says so, as everywhere.
-    expect(startable('grok', [], { ...o, path: PATH })).toEqual({ bin: 'grok', args: [] });
+  });
+  it('never hands Windows a name alone, which it would look for in the working copy first', () => {
+    const o = files({ 'c:\\tools\\codex.exe': '' });
+    // Not in any folder of PATH: it fails here, whatever of that name lies in the folder it is
+    // started in.
+    let thrown: (Error & { code?: string }) | undefined;
+    try {
+      startable('grok', ['-p', 'hi'], { ...o, path: PATH });
+    } catch (e) {
+      thrown = e as Error & { code?: string };
+    }
+    expect(thrown).toMatchObject({ code: 'ENOENT', message: 'grok is not in any folder of PATH.' });
+    expect(() => startable('grok', [], { ...o, path: '' })).toThrow(/not in any folder of PATH/);
+    // Where starting says it: the full path of a program that is not there, never the name.
+    const asIs = startableOrAsIs('grok', ['-p'], { ...o, path: PATH });
+    expect(asIs.args).toEqual(['-p']);
+    expect(asIs.bin).toMatch(/^[A-Za-z]:\\.*\\grok\.exe$/);
+    expect(o.there(asIs.bin)).toBe(false);
+    expect(startableOrAsIs('grok', [], { ...o, path: '' }).bin).toBe('C:\\grok.exe');
+    // A path that was given is started as it is.
+    expect(startable('C:\\Else\\grok.exe', [], { ...o, path: PATH })).toEqual({
+      bin: 'C:\\Else\\grok.exe',
+      args: [],
+    });
+    // macOS and Linux look in PATH only, and are as they were.
+    for (const platform of ['darwin', 'linux'] as const) {
+      expect(startable('grok', [], { platform, path: '' })).toEqual({ bin: 'grok', args: [] });
+      expect(startableOrAsIs('grok', [], { platform, path: '' })).toEqual({
+        bin: 'grok',
+        args: [],
+      });
+    }
   });
   it('refuses a command file that is not npm’s, rather than give what people wrote to cmd.exe', () => {
     const o = files({ 'c:\\tools\\claude.cmd': '@echo off\r\nclaude-real %*\r\n' });
@@ -161,8 +191,9 @@ describe('starting a program', () => {
       /cannot be started safely/,
     );
     // Where starting says it: Windows refuses such a file without a shell.
+    // Not as the name alone: a program of that name in the working copy would be started.
     expect(startableOrAsIs('claude', said, { ...o, path: PATH })).toEqual({
-      bin: 'claude',
+      bin: 'C:\\Tools\\claude.exe',
       args: said,
     });
   });

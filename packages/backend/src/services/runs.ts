@@ -1815,6 +1815,13 @@ export function listRuns(
        (SELECT id FROM chats WHERE NOT (${whose.sql}))`,
   );
   params.push(...whose.params);
+  // So is the run in which another AI reads a chat's changes: it is told what was asked there.
+  where.push(
+    `coalesce(json_extract(doc, '$.workspace.reviewRequestId'), '') NOT IN
+       (SELECT v.review_id FROM chat_reviews v JOIN chats c ON c.id = v.chat_id
+         WHERE NOT (${chatScope('c.owner_id').sql}))`,
+  );
+  params.push(...whose.params);
   const all = where.join(' AND ');
   // The newest, and every unfinished one (it may wait for an approval), however old.
   return docs<Run>(

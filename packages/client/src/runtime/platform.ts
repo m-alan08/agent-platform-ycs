@@ -114,6 +114,10 @@ export interface Starting extends Finding {
  * On Windows its file is looked up, since only an `.exe` is found by name, and npm's `.cmd` is
  * replaced by what it would start. Throws for a `.cmd` or `.bat` that is not npm's: starting it
  * needs `cmd.exe`, which is not safe with words that other people wrote.
+ *
+ * On Windows a name alone is never handed on: Windows looks for it in the folder the program is
+ * started in before the folders of PATH, and that folder is a working copy with files that other
+ * people committed. A name that is in none of PATH's folders throws (`ENOENT`) instead.
  */
 export function startable(
   bin: string,
@@ -126,8 +130,17 @@ export function startable(
     ...o,
     platform,
   });
-  // Not found: starting it says so, as everywhere.
-  if (!file) return { bin, args };
+  if (!file) {
+    // A path that was given is started as it is: starting it says that it is not there.
+    if (win32.isAbsolute(bin) || /[\\/]/.test(bin)) return { bin, args };
+    const [folder = 'C:\\'] = (o.path ?? process.env.PATH ?? process.env.Path ?? '')
+      .split(win32.delimiter)
+      .filter((dir) => win32.isAbsolute(dir));
+    throw Object.assign(new Error(`${bin} is not in any folder of PATH.`), {
+      code: 'ENOENT',
+      absent: win32.join(folder, `${bin}.exe`),
+    });
+  }
   if (!/\.(cmd|bat)$/i.test(file)) return { bin: file, args };
   let text = '';
   try {
@@ -141,19 +154,27 @@ export function startable(
       new Error(
         `${file} is a command file that cannot be started safely. Install the program itself (an .exe), or with npm.`,
       ),
-      { code: 'ENOENT' },
+      // Were there a program of that name in its folder, it would have been found before it.
+      {
+        code: 'ENOENT',
+        absent: win32.join(win32.dirname(file), `${win32.basename(bin)}.exe`),
+      },
     );
   return to.node
     ? { bin: o.node ?? process.execPath, args: [to.target, ...args] }
     : { bin: to.target, args };
 }
 
-/** The same, where starting has its own way to say that it did not work: Windows refuses the file. */
+/**
+ * The same, where starting has its own way to say that it did not work. What cannot be started is
+ * handed on as the full path of a program that is not there, so that starting fails as it does for
+ * any missing program: never as the name alone, which Windows would look for in the working copy.
+ */
 export function startableOrAsIs(bin: string, args: string[], o: Starting = {}) {
   try {
     return startable(bin, args, o);
-  } catch {
-    return { bin, args };
+  } catch (e) {
+    return { bin: (e as { absent?: string }).absent ?? bin, args };
   }
 }
 

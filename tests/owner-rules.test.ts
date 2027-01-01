@@ -253,7 +253,8 @@ describe('with a repository on GitHub', () => {
         await work(write(path, `${text}\n`));
         return chat;
       };
-      return { api, as, id: developer.id, ai: r.agent.id, work, changes };
+      const botToken = r.credential?.token ?? token;
+      return { api, as, id: developer.id, ai: r.agent.id, work, changes, botToken };
     };
     const adam = await person(token!);
     const maya = await person((await signIn(base, 'maya')).token!);
@@ -324,6 +325,69 @@ describe('with a repository on GitHub', () => {
     await expect(adam.api.approveOwnerLook(own.id, { as: adam.as })).rejects.toMatchObject({
       status: 409,
     });
+  }, 60_000);
+
+  it('with the pull request open, later changes on the owner’s path stay off its branch until the yes', async () => {
+    const { repo, project, adam, maya } = await world();
+    await adam.api.setProjectRules(project, { as: adam.as, ownerPaths: ['billing/'] });
+    const files = (ref: string) =>
+      g(repo.dir!, 'ls-tree', '-r', '--name-only', ref).split('\n').filter(Boolean);
+
+    // A pull request for changes that wait for nobody.
+    const chat = await maya.changes('Add b', 'b.txt');
+    const branch = (await maya.api.getChat(chat.id)).branch!.name;
+    await maya.api.openPullRequest(chat.id, { as: maya.as });
+    expect(repo.pulls).toHaveLength(1);
+    expect(files(branch)).toEqual(['a.txt', 'b.txt']);
+
+    // Then its AI changes a path of the owner's. That is not added to the open pull request.
+    await maya.api.sendToChat(chat.id, { as: maya.as, text: 'And the price' });
+    await maya.work(write('billing/price.txt', 'nine\n'));
+    const held = await maya.api.getChat(chat.id);
+    expect(held.ownerLook).toEqual({ paths: ['billing/price.txt'], state: 'waiting' });
+    expect(held.branch).toMatchObject({ name: branch, state: 'waiting', canOpen: false });
+    expect(held.branch).not.toHaveProperty('problem');
+    expect(files(branch)).toEqual(['a.txt', 'b.txt']);
+    // Its worker asks as often as it likes: it is handed nothing, and a token is refused in words.
+    await maya.work();
+    await maya.work();
+    expect(files(branch)).toEqual(['a.txt', 'b.txt']);
+    const [row] = s.app.db.all<{ run_id: string; tries: number; state: string }>(
+      "SELECT run_id, tries, state FROM run_pushes WHERE chat_id = ? AND state = 'waiting'",
+      chat.id,
+    );
+    expect(row).toMatchObject({ tries: 0, state: 'waiting' });
+    const bot = new YcsClient({ baseUrl: s.url, token: maya.botToken });
+    await expect(
+      bot.pushToken(row!.run_id, { as: { kind: 'agent', id: maya.ai }, purpose: 'push' }),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringContaining('wait for the owner’s yes'),
+    });
+    // "Push again" by its person changes nothing of that.
+    await maya.api.pushChat(chat.id, { as: maya.as });
+    await maya.work();
+    expect(files(branch)).toEqual(['a.txt', 'b.txt']);
+    expect((await maya.api.getChat(chat.id)).branch).toMatchObject({ state: 'waiting' });
+    expect(await adam.api.ownerLooks()).toHaveLength(1);
+
+    // The owner says yes to these changes: they were kept, and go out by themselves.
+    await adam.api.approveOwnerLook(chat.id, { as: adam.as });
+    await maya.work();
+    expect(files(branch)).toEqual(['a.txt', 'b.txt', 'billing/price.txt']);
+    const after = await maya.api.getChat(chat.id);
+    expect(after.branch).toMatchObject({ name: branch, state: 'pushed' });
+    expect(after.ownerLook).toMatchObject({ state: 'approved', by: 'adam' });
+    expect(repo.pulls).toHaveLength(1);
+
+    // A yes is for what was there: the next change there waits again, elsewhere does too while
+    // the chat's changes as a whole have no yes.
+    await maya.api.sendToChat(chat.id, { as: maya.as, text: 'Ten' });
+    await maya.work(write('billing/price.txt', 'ten\n'));
+    expect(g(repo.dir!, 'show', `${branch}:billing/price.txt`)).toBe('nine');
+    await adam.api.approveOwnerLook(chat.id, { as: adam.as });
+    await maya.work();
+    expect(g(repo.dir!, 'show', `${branch}:billing/price.txt`)).toBe('ten');
   }, 60_000);
 
   it('the week names what was merged, what is stuck and who waits on whom, for the owner only', async () => {

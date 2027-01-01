@@ -71,9 +71,15 @@ const CHAT_OWNER: Record<string, string> = {
   chatId: 'SELECT id, owner_id FROM chats WHERE id = ?',
   taskId: 'SELECT id, owner_id FROM chats WHERE task_id = ?',
   // An answer for a teammate's AI has the chat it knows about in it, and that is nobody else's either.
+  // So has the run in which another AI of the chat's person reads its changes.
   runId: `SELECT c.id, c.owner_id FROM runs r JOIN chats c
-           ON c.id = coalesce(json_extract(r.doc, '$.chatId'), json_extract(r.doc, '$.question.chatId'))
+           ON c.id = coalesce(json_extract(r.doc, '$.chatId'), json_extract(r.doc, '$.question.chatId'),
+             (SELECT chat_id FROM chat_reviews
+               WHERE review_id = json_extract(r.doc, '$.workspace.reviewRequestId')))
            WHERE r.id = ?`,
+  // What was read of a chat's changes quotes the chat.
+  reviewId: `SELECT c.id, c.owner_id FROM chat_reviews v JOIN chats c ON c.id = v.chat_id
+              WHERE v.review_id = ?`,
 };
 
 /**
@@ -184,6 +190,11 @@ export function guardReferences(db: Db, p: Principal, body: unknown, ofRun = fal
       );
       if (row && !(ids ??= accessibleProjectIds(db, p)!).has(row.project_id))
         throw notFound(record.kind, v);
+      // What was read of a chat's changes is the chat's own, wherever a request names it.
+      if (row && record.kind === 'review') {
+        const owner = db.get<{ owner_id: string }>(CHAT_OWNER.reviewId!, v);
+        if (owner && !readsChatsOf(owner.owner_id, p)) throw notFound(record.kind, v);
+      }
     } else if (Array.isArray(v)) v.forEach(visit);
     // The bytes of a file name no record, and there are millions of them.
     else if (v && typeof v === 'object' && !(v instanceof Uint8Array))

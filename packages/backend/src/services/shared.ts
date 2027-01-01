@@ -40,7 +40,7 @@ import {
 import { chatRecord, getChat, nameOf } from './chats';
 import { getGuide } from './guides';
 import { inProject, workspaceOf } from './question-store';
-import { guestOf, guestView, learnedRows } from './shared-store';
+import { guestAsked, guestOf, guestView, learnedRows } from './shared-store';
 
 const plain = (s: string) =>
   s
@@ -61,7 +61,8 @@ function ownerOnly(ctx: Ctx, chatId: string, as: ActorRef, what: string) {
 /**
  * Moves what an AI proposes for the project's guide out of its output, which others can read. With
  * `keep` it waits for the chat's person; before the answer has ended it is only taken away. Nothing
- * that looks like a secret is kept, nothing that is in the list already, and one line at most.
+ * that looks like a secret is kept, nothing that is in the list already, nothing from an answer to a
+ * teammate who was let into the chat, and one line at most.
  */
 export function takeProposal(
   ctx: Ctx,
@@ -73,6 +74,9 @@ export function takeProposal(
   if (raw === undefined) return;
   delete output!.proposal;
   if (!keep || !run.chatId || run.question) return;
+  // An answer to a teammate who was let in keeps nothing for the owner to decide on: what that
+  // teammate wrote could have put the line there.
+  if (guestAsked(ctx, run)) return;
   // The chat may be gone by now: the answer still ends as it would.
   const c = ctx.db.get<{ id: string; projectId: string }>(
     'SELECT id, project_id AS projectId FROM chats WHERE id = ?',
