@@ -47,8 +47,8 @@ export function SendLater({
     >
       <button
         type="button"
-        aria-label="Send later"
-        title="Send later"
+        aria-label="Schedule"
+        title="Schedule"
         aria-haspopup="dialog"
         aria-expanded={open}
         disabled={disabled}
