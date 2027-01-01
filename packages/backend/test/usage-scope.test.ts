@@ -491,6 +491,17 @@ describe('a limit that only the other project reported, for', () => {
     const near = { windows: [{ kind: 'week', usedPercent: 99, resetsAt: inHours(100) }] };
     expect((await w.report(w.alan, near)).warnedTaskIds).toEqual([w.inLab]);
   });
+
+  it('a reading moves nothing while the refusal stands, also once somebody could take it', async () => {
+    const w = await world();
+    await of(w.spare)(limited);
+    await w.report(w.core, limited);
+    const t = await third(w);
+    expect((await w.report(w.core, room)).handoffs).toEqual([]);
+    expect(await w.assignee(w.inCore)).toBe(w.core.ref.id);
+    await w.report(w.core, limited);
+    expect(await w.assignee(w.inCore)).toBe(t.ref.id);
+  });
 });
 
 /** A limit without an end is over once an answer that began after it is given: by order, not by time. */
@@ -577,6 +588,30 @@ describe.each([
     expect(again).toMatchObject({ id: run.id, attempts: 2 });
     // It may have been lying on that computer since before the limit.
     await x.succeed(again);
+    expect(await x.claim()).toBeNull();
+  });
+
+  it('that was saved before it, and only had to be handed in', async () => {
+    const x = await setup();
+    const run = await x.begin();
+    const output = { acknowledged: true, outcome: 'completed', summary: 'Done.' };
+    const held = { as: x.w.core.ref, leaseToken: run.lease!.token };
+    const saved = await x.w.lab.call('POST', `/runs/${run.id}/heartbeat`, {
+      ...{ ...held, leaseSeconds: 60, checkpoint: { step: 1, output } },
+    });
+    expect(saved.status).toBe(200);
+    const failed = await x.w.lab.call<Run>('POST', `/runs/${run.id}/complete`, {
+      ...{ ...held, outcome: 'failed', error: { kind: 'transient', message: 'the disk was full' } },
+    });
+    expect(failed.data.status).toBe('queued');
+    x.passes();
+    await x.say.here();
+    x.later(121_000);
+    const again = (await x.claim('w2'))!;
+    expect(again).toMatchObject({ id: run.id, attempts: 2, checkpoint: { output } });
+    // Nothing was asked of the provider since the limit.
+    await x.succeed(again);
+    expect(x.shown()).toBe('limited');
     expect(await x.claim()).toBeNull();
   });
 
