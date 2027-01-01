@@ -192,6 +192,7 @@ import {
   seenChat,
   sendToChat,
   startChat,
+  goBack,
   stopChat,
   updateChat,
 } from './services/chats';
@@ -1012,6 +1013,7 @@ export function createApp(opts: AppOptions) {
   );
   route('POST', '/chats/:chatId/seen', ({ params, body }) => seenChat(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/push', ({ params, body }) => pushAgain(ctx, params.chatId!, body));
+  route('POST', '/chats/:chatId/back', ({ params, body }) => goBack(ctx, params.chatId!, body));
   route('POST', '/chats/:chatId/stop', ({ params, body }) => {
     const stopped = stopChat(ctx, params.chatId!, body);
     if (!stopped.next) return stopped;

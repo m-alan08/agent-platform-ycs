@@ -73,6 +73,11 @@ export const Chat = z.object({
   modes: z.record(z.string(), ModeId).optional(),
   /** (1.19.0) It began in the AI's own app, and what is written there comes here. */
   from: ChatFrom.optional(),
+  /**
+   * Its owner went back to the answer of this message: until they write again, the newest version of
+   * the chat ends there. What came after it stays, as another version. `POST /chats/:id/back`.
+   */
+  backTo: idOf('chatMessage').optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -231,6 +236,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     versions: ChatVersions.optional(),
     /** (1.15.0) It was asked again: every time it was. */
     answers: ChatVersions.optional(),
+    /** Its person went back to the answer before it, and wrote this from there. */
+    wentBack: z.boolean().optional(),
     at: Timestamp,
   }),
   z.object({
@@ -517,6 +524,13 @@ export type StartChatRequest = z.input<typeof StartChatRequest>;
 /** (1.17.0) Its owner has seen what is in it now. */
 export const SeenChatRequest = z.object({ as: ActorRef });
 export type SeenChatRequest = z.input<typeof SeenChatRequest>;
+
+/**
+ * Its owner goes back to an earlier answer of their chat: the chat goes on from there, with the files
+ * as that answer left them, as another version. Nothing is deleted. `answer` null: not after all.
+ */
+export const GoBackRequest = z.object({ as: ActorRef, answer: idOf('run').nullable() });
+export type GoBackRequest = z.input<typeof GoBackRequest>;
 
 export const StopChatRequest = z.object({ as: ActorRef });
 export type StopChatRequest = z.input<typeof StopChatRequest>;

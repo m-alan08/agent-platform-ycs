@@ -27,6 +27,7 @@ import {
   type ChatStatus,
   type ChatTeammate,
   type ChatThinking,
+  GoBackRequest,
   type Handoff,
   type Message,
   FollowedApp,
@@ -161,6 +162,8 @@ interface ChatMessage {
   picked?: true;
   /** The AI that a limit took the chat from has room again, and answers it. */
   back?: true;
+  /** Its person went back to the answer of the message before it, and wrote this from there. */
+  wentBack?: true;
 }
 
 /** The run that goes on after another model of the same AI ran out in this one. */
@@ -263,7 +266,8 @@ function versionOf(ctx: Ctx, c: Chat, at?: string, runs = chatRuns(ctx, c)): Ver
   const all = messagesOf(ctx, c);
   const byId = new Map(all.map((m) => [m.id, m]));
   const path: Written[] = [];
-  let m = at ? newestAfter(all, at) : all.at(-1);
+  // Where its person went back to, the newest version ends until they write.
+  let m = at ? newestAfter(all, at) : ((c.backTo && byId.get(c.backTo)) ?? all.at(-1));
   for (; m; m = m.parentId ? byId.get(m.parentId) : undefined) path.unshift(m);
   const shown = new Set(path.map((x) => x.id));
   // A run that goes on for another one follows it directly, so it has the same message.
@@ -703,6 +707,7 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
       ),
       ...(attached ? { files: attached } : {}),
       ...versionsOf(all, m),
+      ...(m.wentBack ? { wentBack: true } : {}),
       at: m.at,
     };
   });
@@ -1616,6 +1621,15 @@ function ownTurn(
 }
 
 /**
+ * The changes of an answer as its worker committed them: what the next one begins with. Also when it
+ * took back what it had pushed: a pull request of that branch may be open.
+ */
+const saved = (r: Run) => {
+  const ws = r.result?.workspace;
+  return draftOf(r) ?? (ws?.branch && ws.commit && ws.commit !== ws.baseCommit ? ws : undefined);
+};
+
+/**
  * What the next answer in the newest version of a chat is told. It goes on from the branch of the last
  * answer in it that has one. `without`: this run, which is to be told anew.
  */
@@ -1623,11 +1637,6 @@ function toldTo(ctx: Ctx, c: Chat, agentId: string, handoff?: Handoff, without?:
   const all = versionOf(ctx, c);
   const version = { ...all, runs: all.runs.filter((r) => r.id !== without) };
   const { runs } = version;
-  // Also when it took back what it had pushed: a pull request of that branch may be open.
-  const saved = (r: Run) => {
-    const ws = r.result?.workspace;
-    return draftOf(r) ?? (ws?.branch && ws.commit && ws.commit !== ws.baseCommit ? ws : undefined);
-  };
   const from = runs.findLast(saved);
   const base = from && saved(from);
   const entries = forItsAi(c, entriesOf(ctx, c, version));
@@ -2062,12 +2071,17 @@ export function saveChat(ctx: Ctx, c: Chat) {
 export function addMessage(
   ctx: Ctx,
   c: Chat,
-  message: Pick<ChatMessage, 'text' | 'retryOf' | 'filesOf' | 'once' | 'picked' | 'back'> & {
+  message: Pick<
+    ChatMessage,
+    'text' | 'retryOf' | 'filesOf' | 'once' | 'picked' | 'back' | 'wentBack'
+  > & {
     parentId: string | null;
   },
   files: ChatFile[],
   at = stampIn(ctx, c),
 ): string {
+  // With a new message the chat has a newest version again, wherever its person had gone back to.
+  const { backTo: _backTo, ...chat } = c;
   const m: ChatMessage = {
     id: newId('chatMessage'),
     ...message,
@@ -2079,8 +2093,8 @@ export function addMessage(
     at,
   };
   ctx.db.run('INSERT INTO chat_messages (chat_id, doc) VALUES (?, ?)', c.id, JSON.stringify(m));
-  bringAlong(ctx, c, m);
-  saveChat(ctx, { ...c, updatedAt: m.at > c.updatedAt ? m.at : c.updatedAt });
+  bringAlong(ctx, chat, m);
+  saveChat(ctx, { ...chat, updatedAt: m.at > c.updatedAt ? m.at : c.updatedAt });
   attachFiles(ctx, c, m.id, files);
   return m.id;
 }
@@ -2233,9 +2247,11 @@ export function sendToChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
 }
 
 function say(ctx: Ctx, own: Chat, req: Said): void {
-  const c = req.once ? own : withChoice(ctx, own, req);
-  const files = unsentFiles(ctx, c.ownerId, req.fileIds);
-  const message = placeOf(messagesOf(ctx, c), req);
+  const went = req.once ? own : withChoice(ctx, own, req);
+  const files = unsentFiles(ctx, went.ownerId, req.fileIds);
+  const message = placeOf(messagesOf(ctx, went), req, went.backTo);
+  // Who answers is found in the version that its person sees. The message itself ends the going back.
+  const { backTo, ...c } = went;
   if (req.editOf && !req.text && !filesByMessage(ctx, c.id, []).has(message.filesOf!))
     throw invalid('Write something.');
   const last = latestRun(ctx, c);
@@ -2244,13 +2260,16 @@ function say(ctx: Ctx, own: Chat, req: Said): void {
     cancelRun(ctx, last.id, { as: req.as, note: 'new message' });
   const usual = usualAi(ctx, c);
   // Not when they name an AI, now or since it was taken over: that is theirs to decide.
-  const first = req.agentId || req.once ? undefined : firstAgain(ctx, c, usual);
+  const first = req.agentId || req.once ? undefined : firstAgain(ctx, went, usual);
   const ai = chooseAi(ctx, c, req.agentId, first ?? usual, !!files.length || hasFiles(ctx, c));
   handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
   const how = {
     ...(req.once ? { once: true as const } : {}),
     ...(req.agentId && !req.once ? { picked: true as const } : {}),
     ...(first && ai.id === first ? { back: true as const } : {}),
+    ...(backTo && message.parentId === backTo && !req.editOf && !req.retryOf
+      ? { wentBack: true as const }
+      : {}),
   };
   requestAnswer(ctx, c, ai.id, ASKED + addMessage(ctx, c, { ...message, ...how }, files));
   if (!req.editOf && !req.retryOf && !req.once) forgetNext(ctx, c.id);
@@ -2435,6 +2454,8 @@ function usualAi(ctx: Ctx, c: Chat): string | undefined {
 function placeOf(
   all: Written[],
   req: ReturnType<typeof SendToChatRequest.parse>,
+  /** Where its person went back to: the newest version ends there. */
+  backTo?: string,
 ): Pick<ChatMessage, 'text' | 'retryOf' | 'filesOf'> & { parentId: string | null } {
   const find = (id: string) => {
     const m = all.find((x) => x.id === id);
@@ -2442,8 +2463,10 @@ function placeOf(
     return m;
   };
   const beside = req.editOf ?? req.retryOf;
-  if (!beside)
-    return { text: req.text, parentId: req.after ? find(req.after).id : (all.at(-1)?.id ?? null) };
+  if (!beside) {
+    const newest = (backTo && all.find((m) => m.id === backTo)) || all.at(-1);
+    return { text: req.text, parentId: req.after ? find(req.after).id : (newest?.id ?? null) };
+  }
   const before = find(beside);
   return {
     text: req.editOf ? req.text : before.text,
@@ -2484,6 +2507,56 @@ function handTo(ctx: Ctx, task: Task, agentId: string, by: ActorRef) {
   if (t.state === 'cancelled') t = transition(ctx, t, 'unassigned', by, 'new message in the chat');
   if (!sameActor(t.assignee, to) || t.state === 'unassigned')
     assignTask(ctx, t.id, { as: by, assignee: to, notifyAssignee: false, via: 'chat' });
+}
+
+/**
+ * Its owner goes back to an earlier answer: the chat goes on from there as another version, and the
+ * next answer's working copy begins with that answer's commit. Nothing is deleted: what came after it
+ * is the other version, as with an edited message. Refused where the files as they were then are not
+ * to be had, so that nothing goes on from other files than the person thinks.
+ */
+export function goBack(ctx: Ctx, id: string, input: unknown): ChatDetail {
+  const req = GoBackRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const { backTo: was, ...c } = ownChat(ctx, id, req.as);
+    const keep = (next: Chat) => {
+      saveChat(ctx, next);
+      ctx.emit('task.updated', c.projectId, c.taskId);
+      return getChat(ctx, id);
+    };
+    if (req.answer === null) return was ? keep(c) : getChat(ctx, id);
+    const last = latestRun(ctx, c);
+    if (last && (isUnderWay(ctx, last) || last.status === 'paused'))
+      throw new AppError('conflict', 'Wait for the answer, or stop it first.', 409);
+    const run = chatRuns(ctx, c).find((r) => r.id === req.answer && !r.question);
+    if (!run) throw notFound('answer', req.answer);
+    const { messageId } = askedIn(ctx, run);
+    const all = messagesOf(ctx, c);
+    if (!all.some((m) => m.id === messageId)) throw notFound('answer', req.answer);
+    if (!all.some((m) => m.parentId === messageId))
+      throw invalid('Nothing came after that answer.');
+    if (!c.repository)
+      throw new AppError(
+        'conflict',
+        'This chat has no repository, so its files cannot go back.',
+        409,
+      );
+    const to: Chat = { ...c, backTo: messageId };
+    const { runs } = versionOf(ctx, to);
+    // What the working copy had after that answer is a commit, or it is not to be had.
+    const changed = runs.findLast((r) => {
+      const ws = r.status === 'succeeded' ? r.result?.workspace : r.checkpoint?.workspace;
+      return !!ws?.changedFiles.length;
+    });
+    if (changed && !saved(changed))
+      throw new AppError(
+        'conflict',
+        'The changes up to that answer were not saved, so the files cannot go back to it.',
+        409,
+      );
+    return keep(to);
+  });
 }
 
 export function stopChat(ctx: Ctx, id: string, input: unknown): ChatDetail {

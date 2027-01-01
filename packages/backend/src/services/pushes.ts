@@ -85,7 +85,22 @@ export function markForPush(ctx: Ctx, run: Run): void {
     'SELECT COUNT(*) AS n FROM chat_branches WHERE chat_id = ?',
     run.chatId,
   )!;
-  const branch = before?.branch ?? `agentycs/${run.chatId.toLowerCase()}${n ? `-${n + 1}` : ''}`;
+  // So has one that goes on from an earlier answer: the branch has what came after that one.
+  const wentOn =
+    !known &&
+    !!before &&
+    !!ctx.db.get(
+      `SELECT 1 AS x FROM run_pushes WHERE chat_id = ? AND branch = ? AND run_id <> ?
+         AND rowid > (SELECT rowid FROM run_pushes WHERE run_id = ?)`,
+      run.chatId,
+      before.branch,
+      run.id,
+      before.run_id,
+    );
+  const branch =
+    before && !wentOn
+      ? before.branch
+      : `agentycs/${run.chatId.toLowerCase()}${n ? `-${n + 1}` : ''}`;
   ctx.db.run(
     'INSERT INTO chat_branches (chat_id, name) VALUES (?, ?) ON CONFLICT DO NOTHING',
     run.chatId,
