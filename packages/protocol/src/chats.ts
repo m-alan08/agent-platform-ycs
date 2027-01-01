@@ -113,6 +113,11 @@ export const ChatListItem = Chat.extend({
    * so a list may put it away. Absent while the pull request is open, or there is newer work.
    */
   landed: z.enum(['merged', 'closed']).optional(),
+  /**
+   * It waits for another person: they have not decided on its handover, or on what its AI asked
+   * theirs. The one it has waited for longest. Only for its owner.
+   */
+  waitsFor: z.object({ name: z.string(), why: z.enum(['handover', 'question']) }).optional(),
 });
 export type ChatListItem = z.infer<typeof ChatListItem>;
 

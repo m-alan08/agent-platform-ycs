@@ -1,13 +1,15 @@
 'use client';
 
 import type { ChatDetail, ChatListItem } from '@ycs/protocol';
-import { DELETED_CHAT_DAYS } from '@ycs/protocol';
+import { DELETED_CHAT_DAYS, MAX_HANDOVER_SAID, MAX_HANDOVER_TRIED } from '@ycs/protocol';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '@/lib/api';
 import { appName } from '@/lib/apps';
 import { useApp } from '@/lib/desktop';
 import { showEverything, useEverything } from '@/lib/everything';
+import { givenWith, receiptOf } from '@/lib/handovers';
+import { useResource } from '@/lib/live';
 import { optimistically } from '@/lib/optimistic';
 import { useChannels } from './channels/data';
 import { Pop, useDialog } from './pop';
@@ -44,6 +46,11 @@ export function ChatTitle({
   const as = { kind: 'human' as const, id: chat.ownerId };
   const app = useApp();
   const everything = useEverything();
+  // What became of its work, given to a teammate. An older server has none.
+  const given = useResource(own && shared ? `handovers-from:${chat.id}` : null, () =>
+    api.handoversFrom(chat.id, `human:${chat.ownerId}`).catch(() => []),
+  );
+  const receipt = receiptOf(given.data, chat);
   const openIn = async (s: NonNullable<ChatDetail['session']>) => {
     setError(null);
     setNote(null);
@@ -120,6 +127,25 @@ export function ChatTitle({
       {note && !error && (
         <p role="status" className="absolute top-full left-0 text-ui whitespace-nowrap text-muted">
           {note}
+        </p>
+      )}
+      {receipt && !note && !error && (
+        <p className="absolute top-full left-0 flex gap-2 text-xs whitespace-nowrap text-muted">
+          <span role="status">{receipt.text}</span>
+          {receipt.takeBack && (
+            <button
+              type="button"
+              className="hover:text-fg"
+              onClick={() =>
+                void api.takeBackHandover(receipt.takeBack!, { as }).then(
+                  () => (given.reload(), onChange()),
+                  (e: Error) => (given.reload(), setError(e.message)),
+                )
+              }
+            >
+              Take back
+            </button>
+          )}
         </p>
       )}
       <Pop
@@ -226,7 +252,12 @@ export function ChatTitle({
         onClose={(to) => {
           setGiving(false);
           setError(null);
-          setNote(to ? `Handed to ${to}. They decide whether to take it.` : null);
+          setNote(null);
+          // The line under the name says whom it waits for.
+          if (to) {
+            given.reload();
+            onChange();
+          }
           button.current?.focus();
         }}
       />
@@ -333,12 +364,24 @@ function HandOver({
   // Everybody the sidebar lists: the people of this person's projects. The server checks the rest.
   const team = useChannels().view?.team;
   const [note, setNote] = useState('');
+  const [tried, setTried] = useState('');
+  /** The end of the chat as it goes over. Null: as the preview has it. */
+  const [said, setSaid] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [state, run] = usePending();
+  // Asked for each time it opens: the chat may have gone on. An older server has none.
+  const preview = useResource(open ? `handover-preview:${chat.id}` : null, () =>
+    api.handoverPreview(chat.id, `human:${chat.ownerId}`).catch(() => null),
+  ).data;
   useEffect(() => {
-    if (open) setError(null);
+    if (!open) return;
+    setError(null);
+    setSaid(null);
   }, [open]);
   if (!there) return null;
+  const goes = said ?? preview?.said ?? '';
+  const field =
+    'w-full rounded-lg border border-line bg-bg px-3 text-ui outline-none focus-visible:border-line-strong';
   const others = (team ?? []).filter((p) => p.id !== chat.ownerId);
   return (
     <dialog
@@ -348,17 +391,53 @@ function HandOver({
       className="m-auto w-[min(400px,calc(100vw-32px))] rounded-2xl border border-line bg-panel p-5 text-fg backdrop:bg-black/40"
     >
       <h2 className="text-body font-medium">Hand over to</h2>
-      <p className="mt-1.5 text-ui text-muted">
-        They get the branch and the end of this chat, and go on in a chat of their own.
-      </p>
+      {preview ? (
+        <section aria-label="What they get" className="mt-2">
+          <p className="truncate text-ui">{preview.title}</p>
+          <p className="truncate text-xs text-muted">
+            {preview.branch ?? 'Nothing is on GitHub yet'}
+          </p>
+          <textarea
+            value={goes}
+            onChange={(e) => setSaid(e.target.value)}
+            maxLength={MAX_HANDOVER_SAID}
+            rows={5}
+            aria-label="The end of this chat"
+            placeholder="Nothing of this chat goes along"
+            className={`${field} mt-2 resize-none py-2 text-xs`}
+          />
+          <button
+            type="button"
+            className="text-xs text-muted hover:text-fg"
+            onClick={() => setSaid(goes === preview.said ? '' : null)}
+          >
+            {goes === preview.said ? 'Remove' : 'Put back'}
+          </button>
+        </section>
+      ) : (
+        <p className="mt-1.5 text-ui text-muted">
+          They get the branch and the end of this chat, and go on in a chat of their own.
+        </p>
+      )}
       <input
         value={note}
         onChange={(e) => setNote(e.target.value)}
         maxLength={2000}
         aria-label="What is left to do"
         placeholder="What is left to do (optional)"
-        className="mt-3 h-9 w-full rounded-lg border border-line bg-bg px-3 text-ui outline-none focus-visible:border-line-strong"
+        className={`${field} mt-3 h-9`}
       />
+      {preview && (
+        <textarea
+          value={tried}
+          onChange={(e) => setTried(e.target.value)}
+          maxLength={MAX_HANDOVER_TRIED}
+          rows={2}
+          aria-label="Tried, did not work"
+          placeholder="Tried, did not work (optional)"
+          className={`${field} mt-2 resize-none py-2`}
+        />
+      )}
       <ul className="mt-3 max-h-60 overflow-y-auto">
         {others.map((p) => (
           <li key={p.id}>
@@ -375,8 +454,9 @@ function HandOver({
                         as: { kind: 'human', id: chat.ownerId },
                         to: p.id,
                         note,
+                        ...givenWith(preview, { said: goes, tried }),
                       })
-                      .then(() => (setNote(''), onClose(p.name))),
+                      .then(() => (setNote(''), setTried(''), onClose(p.name))),
                   (e) => setError(e.message),
                 );
               }}

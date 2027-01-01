@@ -228,7 +228,15 @@ import {
   takeQuestion,
   updateOwnSettings,
 } from './services/questions';
-import { dismissHandover, handOverChat, listHandovers, takeHandover } from './services/handovers';
+import {
+  dismissHandover,
+  givenFrom,
+  handOverChat,
+  listHandovers,
+  previewHandover,
+  takeBackHandover,
+  takeHandover,
+} from './services/handovers';
 import { pauseWanted } from './services/pauses';
 import {
   createChannel,
@@ -990,6 +998,15 @@ export function createApp(opts: AppOptions) {
   // --- a chat's work, given to a teammate (1.30.0)
   route('POST', '/chats/:chatId/hand-over', ({ params, body }) =>
     handOverChat(ctx, params.chatId!, body),
+  );
+  route('GET', '/chats/:chatId/hand-over', ({ params, query }) =>
+    previewHandover(ctx, params.chatId!, query.as),
+  );
+  route('GET', '/chats/:chatId/handovers', ({ params, query }) =>
+    givenFrom(ctx, params.chatId!, query.as),
+  );
+  route('POST', '/handovers/:handoverId/take-back', ({ params, body }) =>
+    takeBackHandover(ctx, params.handoverId!, body),
   );
   route('GET', '/handovers', ({ query }) => listHandovers(ctx, query.as));
   route(

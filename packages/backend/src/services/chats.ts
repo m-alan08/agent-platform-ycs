@@ -338,7 +338,29 @@ const listItem = (ctx: Ctx, c: Chat, latest = latestRun(ctx, c)): ChatListItem =
   status: statusOf(ctx, latest),
   ...(isUnread(ctx, c) ? { unread: true } : {}),
   ...landedOf(ctx, c),
+  ...waitsForOf(ctx, c),
 });
+
+/**
+ * Another person has something of this chat to decide: its handover, or what its AI asked theirs.
+ * The one that has waited longest. Only its owner is told.
+ */
+function waitsForOf(ctx: Ctx, c: Chat): Pick<ChatListItem, 'waitsFor'> {
+  if (!asItsOwner(c)) return {};
+  const row = ctx.db.get<{ who: string; why: 'handover' | 'question' }>(
+    `SELECT who, why FROM (
+       SELECT to_owner_id AS who, 'handover' AS why, created_at AS at FROM chat_handovers
+        WHERE from_chat_id = ?1 AND state = 'waiting'
+       UNION ALL
+       SELECT to_owner_id AS who, 'question' AS why, created_at AS at FROM agent_questions
+        WHERE from_chat_id = ?1 AND state = 'waiting' AND to_owner_id IS NOT NULL
+          AND to_owner_id != ?2)
+     ORDER BY at LIMIT 1`,
+    c.id,
+    c.ownerId,
+  );
+  return row ? { waitsFor: { name: nameOf(ctx, 'human', row.who), why: row.why } } : {};
+}
 
 /** The pull request of its newest changes is merged or closed. Work since then has a new branch. */
 function landedOf(ctx: Ctx, c: Chat): { landed?: 'merged' | 'closed' } {

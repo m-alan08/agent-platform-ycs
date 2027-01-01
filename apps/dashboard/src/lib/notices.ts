@@ -3,9 +3,9 @@
  * for a chat that is ready or needs its person while they look at something else.
  * The browser is asked once, on a click. What it or the person refuses is not asked for again.
  */
-import type { AgentQuestion, ChatListItem } from '@ycs/protocol';
+import type { ChatListItem } from '@ycs/protocol';
 import { theApp } from './desktop';
-import { asks } from './chats';
+import { type BlockingRow, noticesFor } from './need-notices';
 
 const ON = 'ycs.notices';
 /** The questions somebody was told of, or had before their eyes, in any window. */
@@ -52,17 +52,18 @@ const front = (n: Notification) => {
 const alone = (fn: () => void) =>
   navigator.locks ? navigator.locks.request(KNOWN, fn).then(() => {}) : Promise.resolve(fn());
 
-export function notice(questions: AgentQuestion[], open: (q: AgentQuestion) => void) {
+/** Rows of "Needs you" that keep somebody waiting: once in all windows, while none is looked at. */
+export function needNotice(rows: BlockingRow[], open: (href: string) => void) {
   return alone(() => {
     const before = known();
-    const news = questions.filter((q) => !before.includes(q.id));
-    if (!news.length) return;
-    localStorage.setItem(KNOWN, JSON.stringify([...before, ...news.map((q) => q.id)].slice(-KEPT)));
-    if (!document.hidden || noticesNow() !== 'on') return;
-    for (const q of news)
+    const focused = !document.hidden && document.hasFocus();
+    const { notify, told } = noticesFor(rows, before, { focused, on: noticesNow() === 'on' });
+    if (told.length === before.length) return;
+    localStorage.setItem(KNOWN, JSON.stringify(told.slice(-KEPT)));
+    for (const r of notify)
       try {
-        const n = new Notification(asks(q, true), { body: q.text.slice(0, 200), tag: q.id });
-        n.onclick = () => (front(n), open(q));
+        const n = new Notification(r.title, { body: r.body, tag: r.key });
+        n.onclick = () => (front(n), open(r.href));
       } catch {
         // Some phones have notices only for installed apps. The count in the title is there.
       }

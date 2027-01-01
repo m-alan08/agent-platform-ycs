@@ -76,6 +76,7 @@ import type {
   ChatHandover,
   HandOverChatRequest,
   HandoverActionRequest,
+  HandoverPreview,
   Channel,
   ChannelMineRequest,
   ChannelOrganization,
@@ -563,6 +564,14 @@ export class YcsClient {
   // a chat's work, given to a teammate (1.30.0)
   handOverChat = (chatId: string, body: HandOverChatRequest) =>
     this.request<ChatHandover>('POST', `/chats/${enc(chatId)}/hand-over`, body);
+  /** What a teammate would get, before it is sent. */
+  handoverPreview = (chatId: string, as: string) =>
+    this.request<HandoverPreview>('GET', `/chats/${enc(chatId)}/hand-over${qs({ as })}`);
+  /** What became of those given from this chat, newest first. */
+  handoversFrom = (chatId: string, as: string) =>
+    this.request<ChatHandover[]>('GET', `/chats/${enc(chatId)}/handovers${qs({ as })}`);
+  takeBackHandover = (handoverId: string, body: HandoverActionRequest) =>
+    this.request<ChatHandover>('POST', `/handovers/${enc(handoverId)}/take-back`, body);
   handovers = (as: string) => this.request<ChatHandover[]>('GET', `/handovers${qs({ as })}`);
   takeHandover = (handoverId: string, body: HandoverActionRequest) =>
     this.request<ChatHandover>('POST', `/handovers/${enc(handoverId)}/take`, body);

@@ -30,7 +30,8 @@ export function whyOf(c: ChatListItem, finished: ReadonlySet<string>): Why | nul
   if (s.computer === 'signed_out' || s.state === 'unavailable') return 'blocked';
   if (s.state === 'failed' || s.computer === 'failed') return 'failed';
   if (c.unread) return 'news';
-  return finished.has(c.id) && s.state === 'done' ? 'ready' : null;
+  // An answer that is there while a teammate has the next step is not the person's turn.
+  return finished.has(c.id) && s.state === 'done' && !c.waitsFor ? 'ready' : null;
 }
 
 export const needsOf = (chats: ChatListItem[], me: string, finished: ReadonlySet<string>) =>
