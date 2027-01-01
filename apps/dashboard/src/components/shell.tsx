@@ -44,6 +44,7 @@ import { Questions } from './questions';
 import { SignIn } from './sign-in';
 import { Skeleton } from './skeleton';
 import { NeedsYou } from './needs';
+import { needsOf } from '@/lib/needs';
 import { StandingMark } from './standing';
 import { CLOSE_MS, Here, useStay } from './pop';
 import { Usage } from './usage';
@@ -908,15 +909,20 @@ function MobileBar() {
       setOpen(false);
     },
   });
-  const { questions, unread } = useAttention();
+  const { questions, unread, chats, handovers, finished } = useAttention();
+  const { me } = useIdentity();
   const forYou = channelsIn(useChannels().view).some((c) => c.forYou > 0);
-  const asked = !!questions.data?.length;
+  // Everything that stands under "Needs you", not only what teammates' AIs ask.
+  const asked =
+    !!questions.data?.length ||
+    !!handovers.data?.length ||
+    (!!me && needsOf(chats.data ?? [], me.id, finished).some((n) => n.why !== 'news'));
   const news = unread || forYou;
   return (
     <div data-app-bar className="flex h-12 shrink-0 items-center justify-between px-2 md:hidden">
       <button
         type="button"
-        aria-label={asked ? 'Menu, a question waits' : news ? 'Menu, something is new' : 'Menu'}
+        aria-label={asked ? 'Menu, something needs you' : news ? 'Menu, something is new' : 'Menu'}
         className={cx(iconButton, 'relative')}
         onClick={() => {
           pulled.current = false;
@@ -951,6 +957,26 @@ function MobileBar() {
           </div>
         )}
       </dialog>
+    </div>
+  );
+}
+
+/**
+ * On a phone, what needs the person is the first thing on the start page, above the box to write
+ * in: with its buttons, as in the drawer. On a wide window it is the top of the sidebar.
+ */
+function PhoneNeeds() {
+  const small = useSmall();
+  const path = usePathname();
+  const { questions } = useAttention();
+  if (!small || path !== '/') return null;
+  return (
+    <div
+      data-phone-needs
+      className="max-h-[60dvh] shrink-0 overflow-y-auto border-b border-line px-2 pb-2 empty:hidden"
+    >
+      <Questions />
+      <NeedsYou alone={!questions.data?.length} />
     </div>
   );
 }
@@ -1026,6 +1052,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                     <DemoNotice />
                     <FounderNotice />
                     <SessionEnded />
+                    <PhoneNeeds />
                     {/* It scrolls by itself, so notices above it never push a page off the screen. */}
                     <main id="main" className="relative min-h-0 flex-1 overflow-y-auto">
                       {children}

@@ -7,7 +7,7 @@ import type { DeletedChat, DictationLanguages } from '@ycs/protocol';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { AiLookRows } from '@/components/ai-look-rows';
-import { NoticesRow } from '@/components/attention';
+import { NoticesRow, PushRow } from '@/components/attention';
 import { Confirm } from '@/components/chat-title';
 import { Alert, MemoryList, OwnInstructions, usePersonMemory } from '@/components/knowledge';
 import {
@@ -199,7 +199,7 @@ function ServerRow() {
 
 /** Somebody with a key takes it out of this browser under Server instead. */
 function You({ name, value }: { name: string; value: string }) {
-  const { signInUrl, session } = useIdentity();
+  const { signInUrl, session, me } = useIdentity();
   const [error, setError] = useState<string | null>(null);
   const cookie = !!signInUrl && !!session && !api.token;
   const [state, run] = usePending();
@@ -211,7 +211,10 @@ function You({ name, value }: { name: string; value: string }) {
         {...(cookie ? { button: state === 'pending' ? 'Signing out…' : 'Sign out' } : {})}
         onToggle={() => {
           setError(null);
-          void run(signOut, (e) => setError(e.message));
+          void run(
+            () => signOut(me?.id),
+            (e) => setError(e.message),
+          );
         }}
       />
       {error && (
@@ -626,6 +629,7 @@ export default function SettingsPage() {
             <AtLoginRow />
             <DictationRow />
             <NoticesRow />
+            <PushRow />
           </List>
         </Section>
 

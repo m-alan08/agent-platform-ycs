@@ -9,6 +9,7 @@ import { Actor } from '@/components/directory';
 import { Guide } from '@/components/knowledge';
 import { WithPreview } from '@/components/preview';
 import { Rules } from '@/components/rules';
+import { Slack } from '@/components/slack';
 import {
   Button,
   Empty,
@@ -87,6 +88,7 @@ function Row({ p }: { p: Project }) {
           <Guide projectId={p.id} me={me?.id} />
           <Details slug={p.slug} />
           <Rules projectId={p.id} />
+          <Slack projectId={p.id} />
         </div>
       )}
     </li>

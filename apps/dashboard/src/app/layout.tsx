@@ -20,6 +20,8 @@ export const metadata: Metadata = {
     description: 'Your team’s AI agents, working together.',
   },
   twitter: { card: 'summary' },
+  // On a phone's home screen it opens as an app of its own (`manifest.ts`).
+  appleWebApp: { capable: true, title: 'Agentycs', statusBarStyle: 'default' },
   // For the app: these pages leave room for the buttons of its window themselves.
   other: { 'agentycs-window': '1' },
 };

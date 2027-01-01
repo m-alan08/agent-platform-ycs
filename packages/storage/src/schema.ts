@@ -1064,4 +1064,23 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX usage_readings_agent ON usage_readings (agent_id, kind, seq);
   CREATE INDEX usage_readings_read ON usage_readings (read_at);
   `,
+  // A browser of a person that gets push messages when something waits for them, and the Slack
+  // channel that an owner gave a project. Both are addresses this server writes to: neither is
+  // given back by any route.
+  `
+  CREATE TABLE push_subscriptions (
+    endpoint TEXT PRIMARY KEY,
+    developer_id TEXT NOT NULL REFERENCES developers(id) ON DELETE CASCADE,
+    workspace_id TEXT,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX push_subscriptions_person ON push_subscriptions (developer_id);
+  CREATE TABLE slack_links (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    webhook_url TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  `,
 ];

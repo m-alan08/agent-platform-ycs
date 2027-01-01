@@ -20,7 +20,8 @@ import {
   standing,
   switchNotices,
 } from '@/lib/notices';
-import { Button } from './ui';
+import { type Push, keepPush, onPushOpen, pushState, turnPushOff, turnPushOn } from '@/lib/push';
+import { Button, usePending } from './ui';
 
 interface Attention {
   /** What teammates' AIs ask the AIs of whoever is signed in, until they decide. */
@@ -48,6 +49,7 @@ export function AttentionProvider({ children }: { children: React.ReactNode }) {
   const unread = (chats.data ?? []).filter((c) => c.unread && c.ownerId === me?.id).length;
   useTitle((questions.data?.length ?? 0) + (handovers.data?.length ?? 0) + unread);
   useNotices(me?.id, questions.data, handovers.data);
+  usePush(me?.id);
   useChatNotices(chats.data, me?.id);
   const finished = useFinished(chats.data, me?.id);
   const waits = (chats.data ?? []).filter((c) => c.ownerId === me?.id && whyOf(c, finished)).length;
@@ -99,6 +101,15 @@ function useNotices(
     const rows = blockingRows({ me, questions: questions ?? [], handovers: handovers ?? [] });
     if (rows.length) void needNotice(rows, (href) => router.push(href));
   }, [me, questions, handovers, router]);
+}
+
+/** Push messages: this browser stays known to the server, and a tap on one opens its place here. */
+function usePush(me: string | undefined) {
+  const router = useRouter();
+  useEffect(() => onPushOpen((href) => router.push(href)), [router]);
+  useEffect(() => {
+    if (me) void keepPush(me).catch(() => {});
+  }, [me]);
 }
 
 const keep = (as: ReturnType<typeof standing>, news: Array<{ id: string }>) =>
@@ -177,11 +188,18 @@ function useNoticeState() {
 /** Beside the questions, until it was clicked once. */
 export function NotifyMe() {
   const [state, setState] = useNoticeState();
+  const { me } = useIdentity();
   if (state !== 'off' || !neverAsked()) return null;
   return (
     <button
       type="button"
-      onClick={() => void switchNotices(true).then(setState)}
+      onClick={() =>
+        void switchNotices(true).then((now) => {
+          setState(now);
+          // Also when the page is closed, where the server and the browser can.
+          if (now === 'on' && me) void turnPushOn(me.id).catch(() => {});
+        })
+      }
       className="text-xs text-muted hover:text-fg"
     >
       Notify me
@@ -207,6 +225,50 @@ export function NoticesRow() {
       {state !== 'refused' && (
         <Button size="sm" onClick={() => void switchNotices(state === 'off').then(setState)}>
           {state === 'on' ? 'Turn off' : 'Notify me'}
+        </Button>
+      )}
+    </li>
+  );
+}
+
+const PUSH: Record<Exclude<Push, 'impossible'>, string> = {
+  on: 'On',
+  off: 'Off',
+  refused: 'Blocked in this browser',
+  // Only said on an iPhone or iPad, which has them for pages on the Home Screen only.
+  'home-screen': 'Add this page to the Home Screen first',
+};
+
+/** What waits for the person reaches this device also when the page is closed. */
+export function PushRow() {
+  const { me } = useIdentity();
+  const [state, setState] = useState<Push>();
+  const [pending, run] = usePending();
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => void pushState().then(setState, () => {}), []);
+  if (!me || !state || state === 'impossible') return null;
+  return (
+    <li className="flex items-center gap-3 px-4 py-3">
+      <span className="min-w-0 flex-1">
+        <span className="block font-medium">Notifications when closed</span>
+        <span className={error ? 'block text-xs break-words text-bad' : 'block text-xs text-muted'}>
+          {error ?? PUSH[state]}
+        </span>
+      </span>
+      {(state === 'on' || state === 'off') && (
+        <Button
+          size="sm"
+          state={pending}
+          pendingLabel="…"
+          onClick={() => {
+            setError(null);
+            void run(
+              () => (state === 'on' ? turnPushOff(me.id) : turnPushOn(me.id)).then(setState),
+              (e) => setError(e.message),
+            );
+          }}
+        >
+          {state === 'on' ? 'Turn off on this device' : 'Turn on'}
         </Button>
       )}
     </li>

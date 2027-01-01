@@ -106,6 +106,11 @@ import type {
   OwnerLookRow,
   ProjectRules,
   SetProjectRulesRequest,
+  PushInfo,
+  SetSlackLinkRequest,
+  SlackLink,
+  SubscribePushRequest,
+  UnsubscribePushRequest,
   TeamWeek,
   AgentSession,
   AgentSummary,
@@ -544,6 +549,18 @@ export class YcsClient {
   /** Only an owner of the organization. */
   setProjectRules = (project: string, body: SetProjectRulesRequest) =>
     this.request<ProjectRules>('PUT', `/projects/${enc(project)}/rules`, body);
+  /** The key a browser subscribes to push messages with. Null: this server sends none. */
+  pushInfo = () => this.request<PushInfo>('GET', '/push');
+  /** This browser of this person gets a push message when something waits for them. */
+  subscribePush = (body: SubscribePushRequest) =>
+    this.request<{ ok: true }>('POST', '/push/subscriptions', body);
+  unsubscribePush = (body: UnsubscribePushRequest) =>
+    this.request<{ ok: true }>('POST', '/push/unsubscribe', body);
+  /** Only an owner: whether the project has a Slack channel. Its address is never given back. */
+  slackLink = (project: string) =>
+    this.request<SlackLink>('GET', `/projects/${enc(project)}/slack`);
+  setSlackLink = (project: string, body: SetSlackLinkRequest) =>
+    this.request<SlackLink>('PUT', `/projects/${enc(project)}/slack`, body);
   /** Only an owner: chats whose changes wait for their yes. */
   ownerLooks = () => this.request<OwnerLookRow[]>('GET', '/owner/looks');
   approveOwnerLook = (chatId: string, body: ApproveOwnerLookRequest) =>
