@@ -120,9 +120,10 @@ try {
   check(true, 'it started when it was asked again');
 
   await c.ann.client().sendToChat(chat.id, { as: c.ann.me, text: 'WITHDRAWN' });
-  await page.getByText('Sign in to Claude again').waitFor();
+  // In the chat, and on top of the sidebar.
+  await page.locator('main').getByText('Sign in to Claude again').waitFor();
   await look(page, 'signed-out');
-  await page.getByRole('link', { name: 'Sign in' }).click();
+  await page.locator('main').getByRole('link', { name: 'Sign in' }).click();
   await button('Sign in Claude').click();
   await button('Remove').click();
   await page.getByText('Everything on your cloud computer is deleted').waitFor();

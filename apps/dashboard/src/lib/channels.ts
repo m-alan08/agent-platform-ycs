@@ -224,7 +224,7 @@ const isUpdate = ({ event: e, ...p }: ChannelPost, me: string | undefined) =>
 
 const KINDS: Record<string, string> = {
   ...{ pull_request: 'pull requests', handoff: 'handoffs', review: 'reviews' },
-  ...{ clash: 'clashes', question: 'questions' },
+  ...{ clash: 'clashes', question: 'questions', daily: 'summaries' },
 };
 /** One short line, also on a phone: the kind only when all are of it. */
 function countOf(posts: ChannelPost[]): string {
@@ -402,6 +402,7 @@ export function threadTitle(head: ChannelPost | undefined): string {
   if (e?.type === 'pull_request' && e.pullRequest) return `Pull request ${e.pullRequest.number}`;
   if (e?.type === 'handoff') return 'Handoff';
   if (e?.type === 'review') return 'Review';
+  if (e?.type === 'daily') return 'Yesterday';
   if (e?.type === 'question') return 'Question';
   return 'Thread';
 }

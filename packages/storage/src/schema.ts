@@ -978,4 +978,19 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX runs_leased ON runs (lease_expires_at) WHERE status = 'running';
   CREATE INDEX runs_owing ON runs (status) WHERE json_type(doc, '$.owes') IS NOT NULL;
   `,
+  // A chat's work given to a teammate. It names no chat by a column that outlives it: deleting
+  // the chat it comes from leaves what was offered, and the chat it was taken into is the taker's.
+  `
+  CREATE TABLE chat_handovers (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    from_chat_id TEXT REFERENCES chats(id) ON DELETE SET NULL,
+    from_owner_id TEXT NOT NULL REFERENCES developers(id),
+    to_owner_id TEXT NOT NULL REFERENCES developers(id),
+    state TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_handovers_to ON chat_handovers (to_owner_id, state);
+  `,
 ];

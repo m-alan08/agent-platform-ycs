@@ -356,6 +356,65 @@ try {
     (await box('Yours')) < (await box('Team')),
     'sidebar: one’s own chats stand above the team',
   );
+  // What waits for her stands on top: a chat whose AI could not answer.
+  await report(codex, { windows: [{ kind: 'week', usedPercent: 10, resetsAt: inHours(30) }] });
+  const broken = await chat(codex, 'Rename the tax helper');
+  const stateOf = async (id: string) =>
+    (await maya.call<Array<{ id: string; status: { state: string } }>>('GET', '/chats')).find(
+      (c) => c.id === id,
+    )!.status.state;
+  // Whatever else of hers still waits for a computer is taken first. `forbidden` is not tried again.
+  for (let i = 0; i < 40 && (await stateOf(broken)) !== 'failed'; i++)
+    await finish(codex, await claim(codex), {
+      ...{ outcome: 'failed', errorKind: 'forbidden', message: 'It broke.' },
+    });
+  const needs = hers.getByRole('region', { name: 'Needs you' });
+  await needs.getByRole('link', { name: /Rename the tax helper/ }).waitFor();
+  check(
+    (await box('Needs you')) < (await box('Yours')),
+    'needs you: what waits for the person stands above their chats',
+  );
+  // She hands it to Bob, who takes it into a chat of his own.
+  await hers.goto(`${base}/chats/${broken}`);
+  await hers
+    .locator('header')
+    .getByRole('button', { name: /Rename the tax helper/ })
+    .click();
+  await hers.getByRole('menuitem', { name: 'Hand over' }).click();
+  const give = hers.getByRole('dialog', { name: 'Hand over' });
+  await give.getByLabel('What is left to do').fill('Only the tests are left.');
+  check(
+    (await give.getByRole('button', { name: 'Maya' }).count()) === 0,
+    'hand over: not to oneself',
+  );
+  await give.getByRole('button', { name: 'Bob' }).click();
+  await hers.getByText('Handed to Bob').waitFor();
+  check(true, 'hand over: from the chat’s own menu, to a teammate');
+  const his = await open(bob, 'light');
+  const waits = his.getByRole('region', { name: 'Needs you' });
+  await waits.getByText('Maya hands over').waitFor();
+  await waits.getByText('Only the tests are left.').waitFor();
+  if (shots) await his.screenshot({ path: join(shots, 'needs-you.png') });
+  await waits.getByRole('button', { name: 'Take' }).click();
+  await his.waitForURL('**/chats/cht_*');
+  await his
+    .locator('#chat')
+    .getByText(/hands this work over to me/)
+    .first()
+    .waitFor();
+  check(!his.url().endsWith(broken), 'hand over: the teammate goes on in a chat of their own');
+  check(
+    (await his.getByRole('region', { name: 'Needs you' }).getByText('Maya hands over').count()) ===
+      0,
+    'hand over: once taken it waits no longer',
+  );
+  const denied = await bob.call('GET', `/chats/${broken}`).then(
+    () => false,
+    () => true,
+  );
+  check(denied, 'hand over: the first chat stays private');
+  await his.context().close();
+  shown = hers;
   check(!errors.length, `no page errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
 } catch (e) {
   failures.push(String(e));

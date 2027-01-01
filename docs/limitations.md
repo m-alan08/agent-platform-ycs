@@ -217,3 +217,14 @@ Stated plainly so nobody mistakes intent for capability.
   call itself a worker looks like the agent.
 - A worker from before this version fails its next run of a task once a run was stopped there. Restart it.
 - One Mac has answered through the hosted server (2026-12-25). Two people on two computers have not worked together yet.
+
+## What waits, what is over, and handing work to a teammate (1.30.0)
+
+- A handed-over chat moves no commits. The taker's AI is told which branch on GitHub holds the changes and to fetch it;
+  whether it does is up to that AI, and it has not been tried with a real one. Work that was never pushed does not go
+  along at all: the taker gets the end of the chat and starts anew.
+- What goes over is the end of the chat as its AI would read it (6,000 characters). Its person sees no preview of that.
+- The giver is not told whether the teammate took it.
+- "Answer ready" in "Needs you" is remembered in the browser: another device does not show it.
+- A chat counts as over by its newest pull request only. Work that was merged by hand, without one, stays in the list.
+- The daily line counts by UTC days, and pull requests merged before 2027-01-01 are never counted as merged.

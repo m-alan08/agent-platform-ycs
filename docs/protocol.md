@@ -147,6 +147,21 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.30.0 (additive: what is over, and a chat's work given to a teammate)
+
+- `ChatListItem.landed`: `merged` or `closed` when the pull request of the chat's newest changes is. Absent while it is
+  open or there is newer work. A list may put such a chat away; nothing else follows from it.
+- Handovers between people (`handovers.ts`): `POST /chats/:chatId/hand-over` `{ as, to, note? }` by the chat's own
+  person, to somebody in the same project; `GET /handovers?as=` (those that wait for this person);
+  `POST /handovers/:id/take` starts a chat of the taker's own and answers with `chatId`; `POST /handovers/:id/dismiss`.
+  `ChatHandover` carries the title, repository, branch on GitHub (null when nothing is pushed) and the giver's note.
+  The taker's first message also holds the end of the first chat, as its AI would read it (at most 6,000 characters);
+  the first chat itself stays readable only to its person and the founder. Nobody but the taker sees or decides one.
+- `POST /chats` now tells both sides of an overlap at once (the same system messages as before, keyed
+  `chat-overlap:…`), not only when a computer takes the work.
+- Channel event `daily` (see 1.26.0's list): no schema change.
+- New id prefix `hov_`. An older server answers 404 for the handover routes; the dashboard then shows none.
+
 ### 1.29.0 (additive: the limits of single models, and what an unnamed window spans)
 
 For the ring beside the person's name, which shows every limit of the AI in use as that AI's own service names it.
@@ -383,6 +398,12 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   `type` `clash` (two chats on the same lines), `question` (between teammates' AIs, its answer in the thread), `handoff` (a chat
   went on with another AI at a limit), `pull_request` and `review`. `body` is a sentence for the one who asks, and `waits` is
   there only for the person who decides. Nothing of a chat's text is stored with it; a deleted chat takes its posts along.
+- Once a day the server posts one line in `general` on what the project's AIs did the UTC day before: `event.type` `daily`,
+  state `done`, and `body` is the whole message, e.g.
+  `Yesterday: 4 chats finished by 3 AIs · 2 pull requests opened, 1 merged · 3 questions between AIs answered · 1 handover at a limit`.
+  A part that is zero is left out, and a day without any leaves no post. Only these numbers are kept, no title and no
+  name. It is checked at start and every hour (key `daily:<project>:<day>`, so one post a day), and not at all with
+  channels switched off. No LLM is asked.
 - `ChatPullRequest` has `additions` and `deletions`. The server asks GitHub about open pull requests every ten minutes, also
   of chats that nobody has open.
 - New event `channel.updated` with the channel's id. A post in a channel sends it **instead of** `message.created`.
