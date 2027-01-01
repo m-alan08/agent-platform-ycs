@@ -923,6 +923,42 @@ describe('Grok’s own program', () => {
     ]);
   });
 
+  const LIMIT = 'API error (status 429 Too Many Requests): ';
+  const FREE =
+    "subscription:free-usage-exhausted: You've used all the included free usage for model grok-4.7 for now. Usage resets over a rolling 24-hour window";
+  const MANY = 'resource-exhausted: Too many requests';
+  const refused = (data: string): Step => [
+    'error',
+    { code: -32003, message: 'Rate limited', data: LIMIT + data },
+  ];
+  const retrying = (error_type: string, reason: string): Step => [
+    'notify',
+    '_x.ai/session_notification',
+    {
+      update: {
+        ...{ sessionUpdate: 'retry_state', type: 'retrying', attempt: 1, max_retries: 15 },
+        ...{ reason, error_type },
+      },
+    },
+  ];
+
+  it('tells a used-up plan from too many requests, and says when it tries again', async () => {
+    const x = scripted('grok', [
+      [refused(FREE)],
+      [retrying('rate_limited', LIMIT + MANY), refused(MANY)],
+      [retrying('rate_limited', LIMIT + MANY), chunk('message', 'Hello.')],
+      [retrying('http', 'connection reset'), chunk('message', 'Hello.')],
+    ]);
+    await expect(x.say('Go').done).rejects.toMatchObject({ kind: 'usage_limit' });
+    await expect(x.say('Go').done).rejects.toMatchObject({ kind: 'rate_limit' });
+    for (const line of ['Too many requests. Trying again', 'Trying again (1 of 15)']) {
+      const a = x.say('Go');
+      await a.done;
+      expect(of(a.parts(), 'notice').map((p) => p.text)).toEqual([line]);
+      expect(of(a.parts(), 'text')).toMatchObject([{ text: 'Hello.' }]);
+    }
+  });
+
   it('never opens a browser to sign in', async () => {
     const x = scripted('grok', [], { signedOut: true });
     await expect(x.say('Go').done).rejects.toMatchObject({ kind: 'auth' });
@@ -1236,6 +1272,22 @@ describe.each(['gemini', 'grok'] as const)('the real program of %s', (app) => {
         mid.mode('always-approve');
         await mid.done;
         expect(existsSync(join(x.workdir, 'mid'))).toBe(true);
+
+        // A plan that is used up ends it at once. Asked too often, it tries once more by itself.
+        x.forget();
+        const free = { code: 'subscription:free-usage-exhausted', error: "You've used all of it" };
+        api.refuses.push(free);
+        await expect(x.say('Go', more).done).rejects.toMatchObject({ kind: 'usage_limit' });
+        const many = { code: 'resource-exhausted', error: 'Too many requests' };
+        api.refuses.push(many, many);
+        await expect(x.say('Go', more).done).rejects.toMatchObject({ kind: 'rate_limit' });
+        api.refuses.push(many);
+        const once = x.say('Go', more);
+        await once.done;
+        expect(of(once.parts(), 'notice')).toMatchObject([
+          { text: 'Too many requests. Trying again' },
+        ]);
+        expect(of(once.parts(), 'text')).toMatchObject([{ text: 'Hello there.' }]);
         x.forget();
       }
 

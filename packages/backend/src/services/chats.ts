@@ -291,6 +291,14 @@ function versionsOf(all: Written[], m: Written) {
   };
 }
 
+/** Its AI was asked too often: it is tried again then, and not before. */
+const againAt = (ctx: Ctx, r: Run) =>
+  r.status === 'queued' &&
+  r.lastError?.kind === 'rate_limit' &&
+  Date.parse(r.runAt) > ctx.now().getTime()
+    ? r.runAt
+    : null;
+
 function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
   if (!r) return { state: 'stopped', agentId: null, agentName: null, until: null, reason: null };
   const state = {
@@ -313,7 +321,7 @@ function statusOf(ctx: Ctx, r: Run | undefined): ChatStatus {
     state: r.cancelRequested ? 'stopped' : outdated ? 'unavailable' : state[status],
     agentId: r.agent.id,
     agentName: nameOf(ctx, 'agent', r.agent.id),
-    until: r.status === 'paused' ? (r.pause?.until ?? null) : null,
+    until: r.status === 'paused' ? (r.pause?.until ?? null) : againAt(ctx, r),
     reason: ['failed', 'paused'].includes(r.status) ? (r.lastError?.message ?? null) : null,
     ...(outdated ? { outdated } : {}),
     ...(status === 'queued' && !workerReady(ctx, r.agent.id) ? { offline: true } : {}),
