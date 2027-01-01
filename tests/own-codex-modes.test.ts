@@ -151,7 +151,7 @@ describe('the mode that the person chose', () => {
       config: { default_permissions: 'mine', permissions: { mine: { extends: ':workspace' } } },
     });
     await y.say({ mode: 'full', unasked: true });
-    await y.say({ mode: 'custom', session: 'T' });
+    await y.say({ mode: 'custom', session: 'T', unasked: true });
     const last = y.params('turn/start').at(-1)!;
     expect(last).toMatchObject({ approvalPolicy: 'on-request', permissions: 'mine' });
     expect(last).not.toHaveProperty('sandboxPolicy');
@@ -191,7 +191,7 @@ describe('the mode that the person chose', () => {
 describe('without a mode, it is as their own Codex', () => {
   const first = async (state: State, more: Partial<OwnInput> = {}) => {
     const x = codex(state);
-    await x.say(more);
+    await x.say({ unasked: true, ...more });
     const { approvalPolicy, approvalsReviewer, sandbox, permissions } =
       x.params('thread/start')[0]!;
     return [approvalPolicy, approvalsReviewer, sandbox ?? permissions];
@@ -221,37 +221,37 @@ describe('without a mode, it is as their own Codex', () => {
     expect(await first({ config })).toEqual(['on-request', 'user', 'danger-full-access']);
   });
 
-  it('full access of their own settings counts, except for these', async () => {
+  it('full access of their own settings counts once they agreed, except for these', async () => {
     const config = FULL;
     const full = ['never', 'user', 'danger-full-access'];
     const asked = ['on-request', 'user', 'workspace-write'];
     expect(await first({ config })).toEqual(full);
     // With a teammate's words in it, also where such modes were allowed.
     expect(await first({ config }, { others: true })).toEqual(asked);
-    expect(await first({ config }, { others: true, unasked: true })).toEqual(asked);
     expect(await first({}, { others: true })).toEqual(asked);
-    // They said no here.
-    expect(await first({ config }, { refused: true })).toEqual(asked);
+    // They were not asked yet here, or said no.
+    expect(await first({ config }, { unasked: false })).toEqual(asked);
+    expect(await first({}, { unasked: false })).toEqual(asked);
     // The repository wants it, not they.
     expect(await first({ config, origins: from(config, PROJECT) })).toEqual(asked);
     // Chosen on a page, which alone is not enough.
-    expect(await first({}, { mode: 'full' })).toEqual(asked);
+    expect(await first({}, { mode: 'full', unasked: false })).toEqual(asked);
   });
 
-  it('only what goes beyond that has to be allowed on the computer', () => {
+  it('each mode that asks nobody has to be allowed, and a repository does not choose one', () => {
     const modes = (config: Json, origins: Json = from(config)) => {
       const c = configOf({ config, origins }, {}, 'agentycs/0.180.0 (x)');
       return [c.mode, c.modes.filter((m) => m.unasked).map((m) => m.id)];
     };
-    expect(modes({})).toEqual(['approve', ['full']]);
-    expect(modes(FULL)).toEqual(['full', ['approve']]);
-    expect(modes(FULL, from(FULL, PROJECT))).toEqual(['full', ['approve', 'full']]);
+    expect(modes({})).toEqual(['approve', ['approve', 'full']]);
+    expect(modes(FULL)).toEqual(['full', ['approve', 'full']]);
+    expect(modes(FULL, from(FULL, PROJECT))).toEqual(['ask', ['approve', 'full']]);
     expect(modes({ approvals_reviewer: 'user' })).toEqual(['ask', ['approve', 'full']]);
     // What a repository says of its sandbox is no reason to ask more.
     const sandbox = { sandbox_mode: 'workspace-write' };
-    expect(modes(sandbox, from(sandbox, PROJECT))).toEqual(['approve', ['full']]);
+    expect(modes(sandbox, from(sandbox, PROJECT))).toEqual(['approve', ['approve', 'full']]);
     const reviewer = { approvals_reviewer: 'auto_review' };
-    expect(modes(reviewer, from(reviewer, PROJECT))).toEqual(['approve', ['approve', 'full']]);
+    expect(modes(reviewer, from(reviewer, PROJECT))).toEqual(['ask', ['approve', 'full']]);
   });
 });
 

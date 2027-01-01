@@ -1057,7 +1057,6 @@ async function processRun(
           trusted,
           ...theirs,
           unasked,
-          refused: o.own!.agreed('unasked') === false,
           draws,
           session: checkpoint.own ? checkpoint.providerSessionId : undefined,
           signal,

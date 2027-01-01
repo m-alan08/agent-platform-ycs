@@ -377,7 +377,7 @@ describe('what Codex asks', () => {
 
 describe('how Codex works', () => {
   const modes = (config: object, demanded = {}) => {
-    const c = configOf({ config }, demanded);
+    const c = configOf({ config, origins: {} }, demanded);
     return [c.mode, c.modes.filter((m) => m.unasked).map((m) => m.id)];
   };
   it('knows which of its modes ask nobody, also the person’s own', () => {

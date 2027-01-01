@@ -120,9 +120,9 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
 - Only for what the chat's own person writes. Questions of teammates' AIs, tasks, reviews and plans stay locked in. When a
   teammate's AI has written something into the chat, the modes that ask nothing are off for that answer.
 - ChatGPT asks in the chat when Codex itself would ask there, and not else. Without a mode of the chat it works as the
-  person's own `config.toml` says, full access included: that is their word on their computer already. Since Codex 0.180
-  that is "Approve for me" where the file says nothing. Held back to "Ask for approval" all the same: a teammate's AI wrote
-  in the chat, a repository's `.codex/config.toml` turned the questions off, or the person said no to such modes here.
+  person's own `config.toml` says. Since Codex 0.180 that is "Approve for me" where the file says nothing. Where that mode
+  asks nobody, the person agrees to it once on this computer. Until then, after a no, when a teammate's AI wrote in the
+  chat, or when a repository's `.codex/config.toml` turned the questions off, it is "Ask for approval".
   What they allow "in this session" holds for the chat while the worker runs, though Codex may start again in between.
 - Claude asks here when Claude Code itself would: its modes, rules, settings and hooks decide, and nothing of ours adds a
   question.

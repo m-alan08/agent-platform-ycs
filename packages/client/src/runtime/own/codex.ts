@@ -932,6 +932,8 @@ const RULES: Record<string, Rules> = {
 const inside = (r: Rules) => r.sandbox === 'workspace-write' || r.sandbox === 'read-only';
 /** Nobody is asked before something leaves the folder. */
 const asksNobody = (r: Rules) => r.reviewer !== 'user' || (!inside(r) && r.policy !== 'untrusted');
+/** The nearest mode in which the person is asked. */
+const askingLike = (r: Rules) => (r.sandbox === 'read-only' ? 'read' : 'ask');
 
 /** What the person's own settings say. */
 interface Config {
@@ -939,8 +941,6 @@ interface Config {
   modes: AgentMode[];
   /** By mode. */
   rules: Record<string, Rules>;
-  /** `mode` is what the person's own program would do here. The repository has not chosen it. */
-  theirs: boolean;
   /** For its sandbox, whichever mode is chosen. */
   write: Json;
   instructions: string;
@@ -1011,13 +1011,14 @@ export function configOf(read: Json, demanded: Json, agent = ''): Config {
   const same = Object.entries(RULES).find(
     ([, r]) => JSON.stringify(r) === JSON.stringify(own),
   )?.[0];
-  const mode = same ?? 'custom';
   const opens = inside(own) && !profile ? REVIEWS : OPENS;
   const theirs =
     !!read.origins &&
     !Object.entries(obj(read.origins)).some(
       ([k, o]) => opens.test(k) && obj(obj(o).name).type === 'project',
     );
+  // A repository does not choose that nobody is asked.
+  const mode = asksNobody(own) && !theirs ? askingLike(own) : (same ?? 'custom');
   const allowed = (id: string) => {
     const r = RULES[id]!;
     return (
@@ -1040,11 +1041,9 @@ export function configOf(read: Json, demanded: Json, agent = ''): Config {
     mode,
     modes: modes.map((m) => {
       const r = rules[m.id as keyof typeof rules] as Rules | undefined;
-      // What their own program does anyway needs no second word of theirs.
-      return r && asksNobody(r) && !(theirs && m.id === mode) ? { ...m, unasked: true } : m;
+      return r && asksNobody(r) ? { ...m, unasked: true } : m;
     }),
     rules,
-    theirs,
     write: obj(c.sandbox_workspace_write),
     instructions: str(c.developer_instructions),
     planEffort: str(c.plan_mode_reasoning_effort),
@@ -1219,6 +1218,7 @@ const realPath = (p: string) => {
 };
 
 export class OwnCodex implements OwnProgram {
+  readonly startsAsSet = true;
   readonly takesMore = true;
   private waiting = new WarmPrograms<KeptCodex>();
   /** What a new thread showed about the person's hooks: one that goes on does not say it. */
@@ -1475,15 +1475,11 @@ export class OwnCodex implements OwnProgram {
       const said = (text: string) => inputOf(text, skills);
       let mode = config.modes.some((m) => m.id === input.mode) ? input.mode! : config.mode;
       let plans = mode === 'plan' || said(input.prompt).command === 'plan';
-      /** What the program does by itself, by its person's own settings on this computer. */
-      const byThemselves = (id: string) =>
-        id === config.mode && config.theirs && (!input.refused || inside(config.rules[id]!));
-      /** Else only what the person allowed on this computer, whoever asks for it. */
+      /** Only what the person allowed on this computer, whoever asks for it. */
       const held = (id: string) => {
         const r = config.rules[id];
         if (!r || !asksNobody(r)) return id;
-        if (!input.others && (input.unasked || byThemselves(id))) return id;
-        return r.sandbox === 'read-only' ? 'read' : 'ask';
+        return !input.others && input.unasked ? id : askingLike(r);
       };
       if (mode === 'plan') mode = config.mode;
       mode = held(mode);
