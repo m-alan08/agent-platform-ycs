@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { YcsClient } from '../packages/client/src';
 import { SimulatedCrash, SimulatedExecutor, runWorker } from '../packages/client/src/runtime';
 import { bootstrap, ref, startServer } from '../packages/backend/test/helpers';
@@ -15,6 +15,7 @@ const P = 'agent-platform-ycs';
 let s: Awaited<ReturnType<typeof startServer>>;
 let work: string;
 afterEach(async () => {
+  vi.useRealTimers();
   await s?.close();
   s?.cleanup();
   if (work) rmSync(work, { recursive: true, force: true });
@@ -266,6 +267,70 @@ describe('managed-run worker', () => {
     const fx = await sideEffects(x.client, x.task.id, x.run.id);
     expect(fx.replies).toHaveLength(0);
   }, 20_000);
+
+  /** In real time: `vi.waitFor` would move the worker's clock. */
+  async function until(yes: () => Promise<boolean>) {
+    for (let i = 0; i < 200; i++) {
+      if (await yes()) return true;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    return false;
+  }
+
+  /** A run whose provider goes on and on. Only the worker's own clock is moved, by `after`. */
+  async function atWork(leaseSeconds: number | undefined) {
+    const x = await setup();
+    const stop = new AbortController();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const sim = new SimulatedExecutor([{ hangMs: 60_000 }]);
+    const beat = vi.spyOn(x.client, 'runHeartbeat');
+    const worker = runWorker({
+      ...{ ...x.base, leaseSeconds, workerId: 'w1', executor: sim, signal: stop.signal },
+    });
+    // Its first sign of life says which session it has. The next one is the clock's.
+    const begun = async () => !!(await x.client.getRun(x.run.id)).checkpoint?.providerSessionId;
+    expect(await until(begun)).toBe(true);
+    beat.mockClear();
+    return {
+      ...{ ...x, beat, worker },
+      after: (ms: number) => vi.advanceTimersByTime(ms),
+      async done() {
+        stop.abort();
+        await worker;
+      },
+    };
+  }
+
+  it.each([
+    ['the usual lease', undefined, 10_000],
+    ['a lease of an hour', 3600, 10_000],
+    ['a short lease', 12, 4_000],
+  ])('hears of a cancellation in time, with %s', async (_, leaseSeconds, ms) => {
+    const x = await atWork(leaseSeconds);
+    try {
+      await x.client.cancelRun(x.run.id, { as: x.human });
+      x.after(ms - 1);
+      expect(x.beat).not.toHaveBeenCalled(); // and it does not ask all the time
+      x.after(1);
+      const status = async () => (await x.client.getRun(x.run.id)).status;
+      expect(await until(async () => (await status()) === 'cancelled')).toBe(true);
+      expect(await x.worker).toMatchObject({ cancelled: 1 });
+    } finally {
+      await x.done();
+    }
+  });
+
+  it('stops within ten seconds when its task was given to another agent', async () => {
+    const x = await atWork(undefined);
+    try {
+      await x.client.assignTask(x.task.id, { as: x.human, assignee: x.codex });
+      x.after(10_000);
+      const slow = new Promise((r) => setTimeout(r, 1_000, 'still at work'));
+      expect(await Promise.race([x.worker, slow])).toMatchObject({ leaseLost: 1 });
+    } finally {
+      await x.done();
+    }
+  });
 
   it('survives backend outages: lost claim responses and failed completions', async () => {
     const x = await setup();
