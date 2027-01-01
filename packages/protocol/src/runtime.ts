@@ -483,7 +483,7 @@ export const RunHeartbeatRequest = z.object({
 export type RunHeartbeatRequest = z.input<typeof RunHeartbeatRequest>;
 
 /**
- * What an attempt at a run had used, from a worker that could not say so while it had the run. The run may
+ * (1.32.0) What an attempt at a run had used, from a worker that could not say so while it had the run. The run may
  * have ended since. Nothing but `usage` changes, and that only goes up.
  */
 export const ReportSpentRequest = z.object({

@@ -147,6 +147,45 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.32.0 (additive: `POST /runs/:id/spent`, `leaseToken` on `POST /messages`; stricter at a run's limits and after a pause)
+
+- **`POST /messages` takes `leaseToken`**, with `taskId`. A message cannot be taken back, so it is refused (409,
+  `lease_lost`) as soon as the run was asked to stop: its person could read "Run completed" about a run that they had
+  cancelled. An agent's message with `via: "worker"` and no lease needs a `taskId` (400), and a run of that agent for the
+  task that is under way. It is refused (409) once any run of it was stopped or paused. An older server ignores the field.
+- **A review of which a run was stopped** takes no verdict without the lease of another run, also when it was not
+  cancelled but ended at its time or budget. With `via: "worker"` and no lease, a review that has runs needs one that is
+  under way, and none that was paused (409).
+- **`POST /runs/:id/pause`** pauses a `queued` or `running` run and ends its lease. It answers 400 once the run was
+  asked to stop. `POST /runs/:id/resume` answers 403 to an AI when a person paused the run, or when its attempts are
+  used up.
+- **A run's time and budget hold at every point**, not only with a heartbeat. A run past its `timeoutSeconds` or
+  `budget` ends as `failed` with `timeout` or `budget_exceeded`, also when its worker reports a success, a failure or a
+  cancellation, and with the `usage` that comes with that report. It is not tried again, not given out by a claim, and
+  completes no task. It counts as stopped from that moment, also before the server has ended it: what its worker or
+  agent says without a lease is refused as after a cancellation, also a review's verdict, and what it had recorded
+  counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
+  - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
+    the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
+    done. Workers up to 1.31.0 sent the `usage` only with the end, when its person had been told already.
+  - That `usage` is of the whole run: what earlier attempts used, as `run.usage` of the claim says, and the answers of
+    this one. A failed attempt says it too. Workers up to 1.31.0 told of their own attempt, and the most that one had
+    used counted.
+  - An answer that ended in an error, or that was of no use, counts as well when the provider's program said what it
+    used. A worker keeps that on its computer from the moment it is said, until the server has it.
+  - **`POST /runs/:id/spent`** `{ as, lease, usage }` (new) takes it from a worker that does not have the run any more:
+    it had died, or the run was cancelled, paused, ended or given to another one before the server heard. The next
+    worker of the same agent on that computer calls it before it asks for work, and one that lost a run does so itself.
+    `lease` is the SHA-256 (hex) of the lease token of that attempt, which gives no other right to the run; 409 for any
+    other, 403 for another agent's run. Only the last 20 attempts can. `usage` only goes up. Nothing else of the run
+    changes, whatever its status: one that was cancelled stays that, and one that goes on is held to its budget at its
+    next heartbeat, or is not given out. Runs claimed before the server had this cannot be told of. With an older
+    server the worker says it once it has the run again, before the AI is asked anything else.
+- **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
+  person: it does not say which project it is from.
+- **Workers up to 1.31.0** go on as before until a run of the task is stopped or paused. After that the server refuses
+  what they send without a lease, and their next run of that task fails: restart them.
+
 ### 1.31.0 (additive: when a chat tries again)
 
 - `ChatStatus.until` is also set while `queued`, when its AI answered "too many requests": it is tried again then.
@@ -269,7 +308,7 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   ended with (`lastError`), as data. A provider that hung ("timed out after …") ends such a run with
   `timeout`, which is not retried, instead of `error`.
 
-### Unreleased (additive: `EvidenceRef.workerRunId`, `duringRunId`, `firstRecorded`, `leaseToken` on four requests; stricter after a cancellation)
+### Unreleased (additive: `EvidenceRef.workerRunId`, `duringRunId`, `firstRecorded`, `leaseToken` on three requests; stricter after a cancellation)
 
 - **A commit has one maker in the whole project.** A reviewer who had recorded it for another task, or for
   none, could approve it once the implementer recorded it too. Whoever recorded it first is now its maker,
@@ -310,10 +349,6 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   `leaseToken`, and answer 409 (`lease_lost`) when that run is over or somebody else's. A worker whose computer
   slept could complete the task of a run that had been cancelled. `POST /reviews/:id/results` takes it too, for
   a review run. An older server ignores the field.
-  - So does `POST /messages`, with `taskId`. A message cannot be taken back, so it is refused as soon as the run was
-    asked to stop: its person could read "Run completed" about a run that they had cancelled. An agent's message with
-    `via: "worker"` and no lease needs a `taskId` (400), and a run of that agent for the task that is under way. It is
-    refused (409) once any run of it was stopped or paused.
 - **A cancellation holds without the lease too.** Whoever left `leaseToken` out could still complete the task of
   a cancelled run and record its commit. The server now goes by its own records, not by `via` or the version of
   the caller. Once a run that an agent had begun on a task was stopped, these answer 409 in that agent's name
@@ -329,8 +364,7 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
     `system:system`. Cancelling a run again that is still stopping is a new stop when the agent got the task back
     in between.
   - `via: "worker"` always needs a lease after a stop (`lease_lost`), and a run that is under way.
-  - A review of which a run was stopped takes no verdict without the lease of another run. Ask for it again. With
-    `via: "worker"` and no lease, a review that has runs needs one that is under way, and none that was paused (409).
+  - A review of which a run was cancelled takes no verdict without the lease of another run. Ask for it again.
   - Notes, giving the task up and `blocked` stay open to the agent, and so does everything to its person and
     their other AIs. A run that never began holds nothing back.
 - **What an agent or its hooks say during a run goes with that run.** `EvidenceRef.duringRunId` and
@@ -338,34 +372,7 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   one that holds it back. Such a commit or test counts for nothing once that run was stopped or failed, and a
   completion that the agent itself had said is taken back when the run is cancelled. `POST /events` still takes
   late events. Edits of files go on making an approval outdated.
-- **`POST /runs/:id/pause`** pauses a `queued` or `running` run and ends its lease. It answers 400 once the run was
-  asked to stop. `POST /runs/:id/resume` answers 403 to an AI when a person paused the run, or when its attempts are
-  used up.
-- **A run's time and budget hold at every point**, not only with a heartbeat. A run past its `timeoutSeconds` or
-  `budget` ends as `failed` with `timeout` or `budget_exceeded`, also when its worker reports a success, a failure or a
-  cancellation, and with the `usage` that comes with that report. It is not tried again, not given out by a claim, and
-  completes no task. It counts as stopped from that moment, also before the server has ended it: what its worker or
-  agent says without a lease is refused as after a cancellation, also a review's verdict, and what it had recorded
-  counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
-  - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
-    the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
-    done. Workers up to 1.31.0 sent the `usage` only with the end, when its person had been told already.
-  - That `usage` is of the whole run: what earlier attempts used, as `run.usage` of the claim says, and the answers of
-    this one. A failed attempt says it too. Workers up to 1.31.0 told of their own attempt, and the most that one had
-    used counted.
-  - An answer that ended in an error, or that was of no use, counts as well when the provider's program said what it
-    used. A worker keeps that on its computer from the moment it is said, until the server has it.
-  - **`POST /runs/:id/spent`** `{ as, lease, usage }` (new) takes it from a worker that does not have the run any more:
-    it had died, or the run was cancelled, paused, ended or given to another one before the server heard. The next
-    worker of the same agent on that computer calls it before it asks for work, and one that lost a run does so itself.
-    `lease` is the SHA-256 (hex) of the lease token of that attempt, which gives no other right to the run; 409 for any
-    other, 403 for another agent's run. Only the last 20 attempts can. `usage` only goes up. Nothing else of the run
-    changes, whatever its status: one that was cancelled stays that, and one that goes on is held to its budget at its
-    next heartbeat, or is not given out. Runs claimed before the server had this cannot be told of. With an older
-    server the worker says it once it has the run again, before the AI is asked anything else.
-- **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
-  person: it does not say which project it is from.
-- **Workers of an earlier version** go on as before until a run of the task is stopped or paused. After that the server
+- **Workers of an earlier version** go on as before until a run of the task is stopped. After that the server
   refuses what they send without a lease, and their next run of that task fails: restart them.
 
 ### 1.25.0 (additive: an allowed question says whether its answer has begun)
