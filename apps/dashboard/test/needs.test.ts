@@ -1,6 +1,6 @@
 import type { ChatListItem } from '@ycs/protocol';
 import { describe, expect, it } from 'vitest';
-import { needsOf, stillFinished, wanted, whyOf } from '../src/lib/needs';
+import { needsOf, prLine, prNeeds, stillFinished, wanted, whyOf } from '../src/lib/needs';
 
 const chat = (id: string, status: Partial<ChatListItem['status']> = {}, more = {}): ChatListItem =>
   ({
@@ -25,6 +25,32 @@ describe('what waits for the person', () => {
     expect(whyOf(chat('a', { state: 'limited' }), none)).toBe(null);
     expect(whyOf(chat('a'), none)).toBe(null);
     expect(whyOf(chat('a'), new Set(['a']))).toBe('ready');
+  });
+
+  it('has a chat whose pull request needs work, unless its AI is at it', () => {
+    const none = new Set<string>();
+    const open = { number: 7, url: 'https://github.com/a/b/pull/7', state: 'open' as const };
+    const failing = {
+      ...open,
+      checks: { state: 'failing' as const, failing: ['test', 'lint', 'e2e'] },
+    };
+    expect(whyOf(chat('a', {}, { pullRequest: failing }), none)).toBe('pr');
+    expect(whyOf(chat('a', { state: 'working' }, { pullRequest: failing }), none)).toBe(null);
+    expect(whyOf(chat('a', { state: 'queued' }, { pullRequest: failing }), none)).toBe(null);
+    expect(whyOf(chat('a', { state: 'failed' }, { pullRequest: failing }), none)).toBe('failed');
+    // Before a teammate's news, and only while something is wrong.
+    expect(whyOf(chat('a', {}, { pullRequest: failing, unread: true }), none)).toBe('pr');
+    const running = { ...open, checks: { state: 'running' as const, failing: [] } };
+    expect(whyOf(chat('a', {}, { pullRequest: running }), none)).toBe(null);
+    expect(whyOf(chat('a', {}, { pullRequest: { ...failing, state: 'merged' } }), none)).toBe(null);
+
+    expect(prNeeds(failing)).toBe('Checks fail: test, lint and 1 more');
+    expect(prNeeds({ ...open, comments: 1, conflicts: true })).toBe('1 review comment · Conflicts');
+    expect(prNeeds({ ...open, comments: 3 })).toBe('3 review comments');
+    expect(prNeeds(running)).toBe(null);
+    expect(prLine(running)).toBe('Checks running');
+    expect(prLine({ ...open, checks: { state: 'passing', failing: [] } })).toBe('Checks pass');
+    expect(prLine(open)).toBe(null);
   });
 
   it('lists only one’s own, the most pressing first', () => {

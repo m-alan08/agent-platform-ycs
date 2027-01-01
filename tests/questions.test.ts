@@ -177,9 +177,15 @@ describe('a question between two AIs', () => {
     expect(await x.client.questions(`human:${x.adam.id}`)).toEqual([]);
     // Nothing runs before Maya allows it.
     expect(await x.answer(x.maya.id)).toBeUndefined();
+    // Until then the chat that asked waits for her, and the one that is asked for nobody.
+    const listed = async (chatId: string) =>
+      (await x.client.listChats()).find((c) => c.id === chatId)!.waitsFor;
+    expect(await listed(id)).toEqual({ name: 'Maya', why: 'question' });
+    expect(await listed(x.asked)).toBeUndefined();
 
     expect(await x.allow(question.id)).toMatchObject({ state: 'allowed' });
     expect(await x.waiting()).toEqual([]);
+    expect(await listed(id)).toBeUndefined();
     const call = await x.answer(x.maya.id, { ok: { summary: 'Told.', reply: 'It is 81.' } });
     expect(call).toMatchObject({ readOnly: true, closed: true });
     expect(call!.chat).toBeUndefined();

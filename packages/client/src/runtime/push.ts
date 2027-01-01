@@ -156,6 +156,12 @@ export type Pushed = { pushed: string } | { problem: PushProblem };
 export const hasCommit = async (entry: AllowedRepository, commit: string) =>
   !!(await commitOf(entry.path, commit));
 
+/** A commit that another computer made and pushed: its branch from GitHub. True: it is here now. */
+export async function fetchCommit(entry: AllowedRepository, t: PushToken): Promise<boolean> {
+  named(t);
+  return (await fetchBranch(entry.path, t, t.branch)) && !!t.commit && hasCommit(entry, t.commit);
+}
+
 /** Never forced. What others pushed to the branch meanwhile is merged when that goes by itself. */
 export async function pushChat(
   entry: AllowedRepository,

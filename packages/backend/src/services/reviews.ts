@@ -318,7 +318,15 @@ function getReviewRecord(ctx: Ctx, id: string): ReviewRequest {
   return r;
 }
 
-export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
+/**
+ * `ofChat` is set by the server's own code only: a person has the changes of their chat read. The
+ * chat goes on as it was, so its task is not sent to review.
+ */
+export function createReview(
+  ctx: Ctx,
+  input: unknown,
+  source: { ofChat?: true } = {},
+): ReviewRequest {
   const req = CreateReviewRequest.parse(input);
   return ctx.db.tx(() => {
     const project = resolveProject(ctx, req.project);
@@ -398,7 +406,7 @@ export function createReview(ctx: Ctx, input: unknown): ReviewRequest {
       now,
       JSON.stringify(r),
     );
-    if (task && task.state === 'in_progress')
+    if (task && task.state === 'in_progress' && !source.ofChat)
       transition(ctx, task, 'review_requested', req.as, `review ${r.id}`);
     const before =
       `**Review request** \`${r.id}\`${task ? ` for task \`${task.id}\`` : ''}\n\n${r.requirements}` +

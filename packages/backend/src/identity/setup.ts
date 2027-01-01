@@ -122,7 +122,11 @@ export function setupModule(o: {
     setup_on_update: true,
     public: false,
     hook_attributes: { url: publicUrl, active: false },
-    default_permissions: { metadata: 'read', contents: 'write', pull_requests: 'write' },
+    default_permissions: {
+      ...{ metadata: 'read', contents: 'write', pull_requests: 'write' },
+      // To tell a chat that the checks of its pull request failed. Never to write them.
+      checks: 'read',
+    },
   });
   const show = (res: ServerResponse, status = 200, problem?: string) =>
     unfinished

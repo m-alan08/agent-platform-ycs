@@ -11,11 +11,14 @@ import type {
   ChatFile,
   ChatPart,
   NextMessage,
+  OwnerLook,
 } from '@ycs/protocol';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BranchChanges, Changes } from '@/components/branch';
+import { Brief } from '@/components/brief';
+import { ReviewAsk, ReviewEntry } from '@/components/review';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
@@ -44,7 +47,9 @@ import {
   type Pick,
   counts,
   drawer,
+  canReview,
   endsTurn,
+  reviewsAt,
   isBusy,
   meets,
   newTeammates,
@@ -264,6 +269,8 @@ function ChatView({ id }: { id: string }) {
   const pause = (detail as ChatDetail).pause;
   const lastChange = entries.findLastIndex((e) => 'changes' in e && !!e.changes);
   const newest = entries.findLast((e) => e.type === 'message')?.id;
+  const reviews = (detail as ChatDetail).reviews;
+  const placed = reviewsAt(entries, reviews);
 
   return (
     <div className="flex grow flex-col">
@@ -306,12 +313,29 @@ function ChatView({ id }: { id: string }) {
               onShow={show}
               branch={i === lastChange && !erasesAt ? branch : undefined}
               onGithub={!!branch}
+              look={{
+                ownerLook: (detail as ChatDetail).ownerLook,
+                owner: !own && session?.role === 'owner' && !erasesAt ? me?.id : undefined,
+              }}
               me={own ? me?.id : undefined}
               onBranch={res.reload}
               onForget={
                 own ? (m) => api.forget(chat.ownerId, m, as).then(() => res.reload()) : undefined
               }
             />
+            {own && me && !busy && !erasesAt && i === lastChange && canReview(e, reviews) && (
+              <ReviewAsk chatId={chat.id} me={me.id} onChange={res.reload} />
+            )}
+            {placed.get(i)?.map((r) => (
+              <ReviewEntry
+                key={r.id}
+                review={r}
+                chatId={chat.id}
+                me={own && !erasesAt ? me?.id : undefined}
+                busy={busy}
+                onChange={res.reload}
+              />
+            ))}
             {endsTurn(entries, i) &&
               (!busy || entries.slice(i + 1).some((x) => x.type === 'message')) && (
                 <TurnEnd
@@ -395,6 +419,7 @@ function ChatView({ id }: { id: string }) {
           own={own}
           onRetry={() => api.wakeComputer().then(res.reload)}
           onAgain={own && !busy && newest ? () => send({ retryOf: newest }) : undefined}
+          onStop={own && !stale ? stop : undefined}
           stale={stale}
           hidden={
             !!erasesAt ||
@@ -587,9 +612,12 @@ function Entry({
   onForget,
   branch,
   onGithub,
+  look,
   me,
   onBranch,
 }: {
+  /** What of the changes waits for the owner of the organization, and who may say yes here. */
+  look?: { ownerLook?: OwnerLook | undefined; owner?: string | undefined };
   entry: ChatEntry;
   entries: ChatEntry[];
   index: number;
@@ -609,7 +637,11 @@ function Entry({
 }) {
   const changesOf = (changes: ChatChanges, draft = false) =>
     branch ? (
-      <BranchChanges {...{ chatId: chat.id, changes, draft, branch, me }} onChange={onBranch} />
+      <BranchChanges
+        {...{ chatId: chat.id, changes, draft, branch, me, ...look }}
+        keepGreen={chat.keepGreen}
+        onChange={onBranch}
+      />
     ) : (
       <Changes changes={changes} draft={draft}>
         {/* On GitHub the newest ones say where it all is. */}
@@ -672,14 +704,23 @@ function Entry({
   if (e.type === 'switch') {
     const text = e.limit
       ? `${e.fromName} reached its limit. ${e.toName} is continuing.`
-      : e.unavailable
-        ? `${e.fromName} could not start. ${e.toName} is continuing.`
-        : `${e.toName} is continuing.`;
+      : e.back
+        ? `${e.toName} has room again.`
+        : e.unavailable
+          ? `${e.fromName} could not start. ${e.toName} is continuing.`
+          : `${e.toName} is continuing.`;
     return (
       <div className="space-y-7">
         {e.changes && changesOf(e.changes, true)}
         <div className="space-y-2">
-          <Switch text={text} summary={e.summary} />
+          {e.brief && !deleted ? (
+            <>
+              <Switch text={text} summary={null} />
+              <Brief chatId={chat.id} runId={e.id} toName={e.toName} />
+            </>
+          ) : (
+            <Switch text={text} summary={e.summary} />
+          )}
           {own && e.unavailable && !entries.slice(index + 1).some((x) => x.type === 'switch') && (
             <SignInAgain />
           )}
@@ -916,11 +957,14 @@ function State({
   own,
   onRetry,
   onAgain,
+  onStop,
   stale,
   hidden,
 }: {
   detail: ChatDetail;
   own: boolean;
+  /** Ends the wait at a limit: nothing goes on by itself then. */
+  onStop: (() => Promise<void>) | undefined;
   /** Starts the person's cloud computer once more. */
   onRetry: () => Promise<void>;
   /** Asks the AI again, as the small button under an answer does. */
@@ -988,7 +1032,20 @@ function State({
           Try again
         </ActionButton>
       )}
-      {text && status.state === 'failed' && onAgain && (
+      {text && own && status.state === 'limited' && onStop && (
+        <ActionButton
+          className={`${under}mt-3`}
+          pendingLabel="Cancelling…"
+          action={async () => {
+            setError(null);
+            await onStop();
+          }}
+          onFail={(e) => setError(e.message)}
+        >
+          Cancel
+        </ActionButton>
+      )}
+      {text && (status.state === 'failed' || status.gaveUp) && onAgain && (
         <ActionButton
           className={`${under}mt-3`}
           pendingLabel="Asking…"

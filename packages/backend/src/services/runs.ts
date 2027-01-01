@@ -99,6 +99,7 @@ import {
   itWorks,
   mayStartSince,
 } from './working';
+import { mayContinue, noteContinue, waitsAtLimit } from './continues';
 
 const OPEN: RunStatus[] = ['awaiting_approval', 'queued', 'running', 'paused'];
 
@@ -1389,6 +1390,9 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
       }
       // (1.17.0) A stopped answer of the same chat is still saving what it has: that comes first.
       if (r.chatId && otherAtWork(ctx, r)) continue;
+      // An answer goes on by itself after a limit only so often; then it waits for its person.
+      const goesOn = waitsAtLimit(r);
+      if (goesOn && !mayContinue(ctx, r)) continue;
       // An older worker would answer a teammate's question with all the rights of its person.
       if (r.question && !req.can?.includes('questions')) continue;
       if (!r.cancelRequested && !mayAnswer(ctx, r)) continue;
@@ -1486,6 +1490,7 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
       delete claimed.trace;
       dropLive(ctx, claimed.id);
       save(ctx, claimed);
+      if (goesOn) noteContinue(ctx, claimed);
       // From now on its post says that an AI is at it.
       if (claimed.question) tellChannelOf(ctx, claimed.question.id);
       recordRunEvent(ctx, {

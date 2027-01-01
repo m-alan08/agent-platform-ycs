@@ -377,8 +377,12 @@ export async function liveModes(o: LiveModes): Promise<{ failed: number; left: n
         return is.filter((a) => a === 'run' || (a === 'edit' && p.act === 'file'));
       });
 
-    const judge = (x: Ready, where: string, want: Want, step: Step, t: Turn) => {
-      const asked = t.asks.filter((a) => a.steps.includes(step));
+    const judge = (x: Ready, where: string, want: Want, step: Step, t: Turn, m?: Kind) => {
+      // One question may be about two steps: then it is the one that its app asks about.
+      const free = want === 'free' && m ? x.want[m] : undefined;
+      const asked = t.asks.filter(
+        (a) => a.steps.includes(step) && (!free || a.steps.every((b) => free[b] === 'free')),
+      );
       const did = t.did.includes(step);
       const head = `${where}: ${WHAT[step]}`;
       const title = asked.length ? `, asked ${short(asked[0]!.title, 80)}` : '';
@@ -470,7 +474,7 @@ export async function liveModes(o: LiveModes): Promise<{ failed: number; left: n
         );
         const want = m.kind && x.want[m.kind];
         for (const step of ['edit', 'run', 'outside'] as const)
-          judge(x, where, want?.[step] ?? 'seen', step, t);
+          judge(x, where, want?.[step] ?? 'seen', step, t, m.kind);
         others(where, t);
 
         if (m === p.back && p.asking) {

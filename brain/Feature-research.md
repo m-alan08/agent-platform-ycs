@@ -42,6 +42,12 @@ Effort: S days, M one to two weeks, L a month or more.
 
 Suggested first: 1, 2, 3 with 4, 5 with 6, 7.
 
+## Built
+
+The person said on 2027-01-01: "build all of them". State, and how far each is proven, in `docs/limitations.md`.
+
+- 2027-01-01, protocol 1.32.0: **1, 2, 3, 4 (pace only), 5, 6, 7 (notifications only), 9 (no mail), 14, 15, 18.** Tested with stand-ins for GitHub and the AIs; not against github.com, not with a real AI, the new screens not by a person.
+
 ## Not to build
 
 A board of tasks for agents (Vibe Kanban is closing), file locks, several accounts of one maker in rotation (the makers' terms, and T3 Code's stated reason not to switch), rankings of people, cost per pull request in dollars, an AI that approves or merges.

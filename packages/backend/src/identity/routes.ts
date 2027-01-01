@@ -335,7 +335,7 @@ export function identityModule(deps: ModuleDeps): AppModule {
   const timer = setInterval(() => {
     if (!asking) {
       asking = true;
-      checkPullRequests(ctx, github, turn)
+      checkPullRequests(ctx, github, turn, deps.opts.managedRuns === 'on')
         .catch((e: unknown) => console.error('[ycs] pull requests', e))
         .finally(() => (asking = false));
     }

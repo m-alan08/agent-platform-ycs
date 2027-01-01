@@ -38,7 +38,24 @@ export const FEW = 5;
  */
 export const isAway = (c: ChatListItem, open: string) =>
   !!c.landed &&
+  !waitsOnOthers(c, open) &&
   !c.pinned &&
   !c.unread &&
   open !== `/chats/${c.id}` &&
   (c.status.state === 'done' || c.status.state === 'stopped');
+
+/**
+ * It is another person's turn: a teammate has its handover, or what its AI asked theirs, and has
+ * not decided. Nothing in it is for its own person to do and no AI is at work, so it stands in a
+ * fold of its own. Not while it asks, failed or has news: that is its person's turn again.
+ */
+export const waitsOnOthers = (c: ChatListItem, open: string) =>
+  !!c.waitsFor &&
+  !c.pinned &&
+  !c.unread &&
+  open !== `/chats/${c.id}` &&
+  (c.status.state === 'done' || c.status.state === 'stopped');
+
+/** Under such a chat, and in it. */
+export const waitingLine = (c: Pick<ChatListItem, 'waitsFor'>) =>
+  c.waitsFor ? `Waiting on ${c.waitsFor.name}` : null;

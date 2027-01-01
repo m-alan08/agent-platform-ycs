@@ -993,4 +993,75 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX chat_handovers_to ON chat_handovers (to_owner_id, state);
   `,
+  // The owner's rules of a project, and each yes of an owner to a chat's changes on paths that
+  // wait for one: for those changes only, so newer ones there wait again.
+  `
+  CREATE TABLE project_rules (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id),
+    doc TEXT NOT NULL
+  );
+  CREATE TABLE owner_looks (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    commit_id TEXT NOT NULL,
+    by_id TEXT NOT NULL REFERENCES developers(id),
+    at TEXT NOT NULL,
+    paths TEXT NOT NULL,
+    PRIMARY KEY (chat_id, commit_id)
+  );
+  `,
+  // What the next AI was given at a takeover, by the run that got it; and how often the answer to
+  // one message went on by itself after every AI was at its limit.
+  `
+  CREATE TABLE chat_briefs (
+    run_id TEXT PRIMARY KEY,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_briefs_chat ON chat_briefs (chat_id);
+  CREATE TABLE chat_continues (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    message_id TEXT NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY (chat_id, message_id)
+  );
+  `,
+  // What an open pull request of a chat needs, in other people's words (the output of checks, review
+  // comments): only for the chat's own AI. `asked`: how often the server asked that AI by itself;
+  // `asked_for`: the state it was last asked about, by anyone, so that nothing is asked twice.
+  `
+  CREATE TABLE pull_request_needs (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    asked INTEGER NOT NULL DEFAULT 0,
+    asked_for TEXT,
+    doc TEXT NOT NULL,
+    PRIMARY KEY (chat_id, number)
+  );
+  `,
+  // A chat's changes, read by another AI of its person. The review itself is a row of `reviews`;
+  // this says which chat and which answer it belongs to.
+  `
+  CREATE TABLE chat_reviews (
+    review_id TEXT PRIMARY KEY REFERENCES reviews(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_reviews_chat ON chat_reviews (chat_id);
+  `,
+  // What each AI's limits read over time, for the pace inside a window and the founder's board. One
+  // row per change of a window, and one of kind 'limit', without a percent, each time the AI reached
+  // its limit. Rows older than five weeks are removed as new ones come.
+  `
+  CREATE TABLE usage_readings (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    kind TEXT NOT NULL,
+    span TEXT,
+    used_percent REAL,
+    resets_at TEXT,
+    read_at TEXT NOT NULL
+  );
+  CREATE INDEX usage_readings_agent ON usage_readings (agent_id, kind, seq);
+  CREATE INDEX usage_readings_read ON usage_readings (read_at);
+  `,
 ];

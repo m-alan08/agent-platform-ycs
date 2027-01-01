@@ -87,6 +87,9 @@ Stated plainly so nobody mistakes intent for capability.
 - What was changed in the person's own folder is not handed to the next AI when one takes over.
 - "Open in" opens ChatGPT and Claude. For Gemini and Grok it copies a command, because they have no window.
 - "Always allow" in Grok holds in that chat's folder also after a teammate's AI wrote there: Grok keeps it in its own files.
+- Gemini in "Default" changes files in its chat's folder without asking, where Google's own terminal app shows the change
+  first. Commands, and files elsewhere, it asks about. Seen with a real account on 2027-01-01. It is in `agy acp`, also where Agentycs sets that mode itself:
+  [issue 2459](https://github.com/google-antigravity/antigravity-cli/issues/2459) tells the same of `agy acp` in other apps.
 
 ## The app compared with the makers' own (1.22.0)
 
@@ -228,8 +231,38 @@ Stated plainly so nobody mistakes intent for capability.
   against a stand-in for GitHub with a real git server. At first the taker's AI was told to fetch the branch, was not
   allowed to run git, and went on without the changes; since the worker brings them, its branch held the first person's
   commit and what was left to do. Not tried: github.com itself, two computers, two accounts, any AI but Claude.
-- What goes over is the end of the chat as its AI would read it (6,000 characters). Its person sees no preview of that.
-- The giver is not told whether the teammate took it.
+- What goes over is the end of the chat as its AI would read it (6,000 characters). Since 1.32.0 its person sees and may
+  edit that before sending, sees whether the teammate took it, and can take it back while nobody has.
 - "Answer ready" in "Needs you" is remembered in the browser: another device does not show it.
 - A chat counts as over by its newest pull request only. Work that was merged by hand, without one, stays in the list.
 - The daily line counts by UTC days, and pull requests merged before 2027-01-01 are never counted as merged.
+
+## Pull requests followed, reviews, limits over time, the owner's rules (1.32.0)
+
+Built on 2027-01-01 and tested with stand-ins for GitHub and for the AIs. None of it was tried against github.com or
+with a real AI.
+
+- **A pull request's state** is up to 10 minutes old unless the chat is open. Only check runs are read, not the older
+  commit statuses, and no logs of GitHub Actions: the AI gets each check's own title and summary. Only review comments
+  on lines are read, not review bodies or the conversation. A resolved thread without a reply still counts as open.
+- "Fix" and "Keep this pull request green" put a message in the chat in the owner's name; the automatic one says that
+  Agentycs sent it. It spends the person's plan: off unless switched on, and at most twice per pull request.
+- The description of a pull request puts the first request and the start of the AI's last answer on GitHub, for
+  everybody who can read the repository. "Seen by the worker" says "No test was run" for chat answers today.
+- **A review by another AI** is that AI's view and is shown as such. It reads the commit against the base branch as the
+  reviewing computer has it, cut at 60,000 characters. On another computer it needs the branch on GitHub. "Fix these"
+  goes to the chat's usual AI. A one-line event still goes to the project's channels, without text.
+- **The pace** ("used up about 3:10 PM") is an estimate from the readings the server got; for a five-hour limit it is
+  gone after 30 minutes without a new one. None for single-model limits. The history begins with this version.
+- **The founder's limit board** counts how often the limited state began, so a window at 98 % counts.
+- **At a limit everywhere** the answer goes on by itself at most 3 times per message, and only when a worker of the
+  person asks for work. The next message goes back to the first AI once it has room, unless the person named one.
+- **The brief at a takeover** is built from records, with no model: plan and commands only where the worker reports
+  them. At most 20 commands, 50 files, 30 steps, 6,000 characters.
+- **Owner's rules** hold for chats begun here. They do not reach work in a person's own folder, GitHub itself, chats
+  begun in an AI's own app, or runs assigned directly. An open pull request still receives later pushes: only opening
+  one is held back. Only the first 500 changed files are matched. Without sign-in everybody counts as owner.
+- **The week** reads the newest 200 chats of each kind; pull requests from before this version have no opening time.
+  There is no weekly mail: the server sends no mail.
+- None of the new screens has a browser test of its own or was seen with a real account. The 14 browser suites, which
+  cover the screens around them, passed on this build (2027-01-01).

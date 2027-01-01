@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
-import { type Tone, ringOf, shownAi, toneOf, usageRows } from '@/lib/usage';
+import { type Tone, type UsageRow, ringOf, shownAi, toneOf, usageRows } from '@/lib/usage';
 import { useAttention } from './attention';
 import { Pop } from './pop';
 
@@ -35,6 +35,41 @@ function Ring({ percent }: { percent: number | null }) {
         />
       )}
     </svg>
+  );
+}
+
+/** Each limit in its service's own words: how full, when it resets, and when it is used up at this pace. */
+export function Limits({ rows }: { rows: UsageRow[] }) {
+  return (
+    <ul className="space-y-3">
+      {rows.map((r) => (
+        <li key={r.label}>
+          <div className="flex items-baseline justify-between gap-2 text-xs">
+            <span className="truncate" title={r.label}>
+              {r.label}
+            </span>
+            <span className="shrink-0 text-muted tabular-nums">
+              {r.percent === null ? '' : `${r.percent}% used`}
+            </span>
+          </div>
+          <div
+            role="progressbar"
+            aria-label={r.label}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={r.percent ?? 100}
+            className="mt-1 h-1 overflow-hidden rounded-full bg-raised"
+          >
+            <div
+              className={cx('h-full rounded-full', FILL[r.tone])}
+              style={{ width: `${r.percent ?? 100}%` }}
+            />
+          </div>
+          {r.resets && <p className="mt-1 text-2xs text-muted">{r.resets}</p>}
+          {r.pace && <p className="mt-0.5 text-2xs text-muted">{r.pace}</p>}
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -188,34 +223,7 @@ export function Usage() {
               <p className="mb-3 truncate text-xs font-medium">{ai.name}</p>
             )}
             {rows.length ? (
-              <ul className="space-y-3">
-                {rows.map((r) => (
-                  <li key={r.label}>
-                    <div className="flex items-baseline justify-between gap-2 text-xs">
-                      <span className="truncate" title={r.label}>
-                        {r.label}
-                      </span>
-                      <span className="shrink-0 text-muted tabular-nums">
-                        {r.percent === null ? '' : `${r.percent}% used`}
-                      </span>
-                    </div>
-                    <div
-                      role="progressbar"
-                      aria-label={r.label}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={r.percent ?? 100}
-                      className="mt-1 h-1 overflow-hidden rounded-full bg-raised"
-                    >
-                      <div
-                        className={cx('h-full rounded-full', FILL[r.tone])}
-                        style={{ width: `${r.percent ?? 100}%` }}
-                      />
-                    </div>
-                    {r.resets && <p className="mt-1 text-2xs text-muted">{r.resets}</p>}
-                  </li>
-                ))}
-              </ul>
+              <Limits rows={rows} />
             ) : (
               <p className="text-xs text-muted">No reading yet</p>
             )}

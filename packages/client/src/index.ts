@@ -13,6 +13,7 @@ import type {
   FileUsage,
   RunFiles,
   ChatLive,
+  ChatBrief,
   ChatThinking,
   BesideRequest,
   BesideResponse,
@@ -41,11 +42,15 @@ import type {
   ChatListItem,
   ChatPerson,
   ChatOptions,
+  ChatReviewActionRequest,
+  ChatReviewers,
+  StartChatReviewRequest,
   SendToChatRequest,
   StartChatRequest,
   StopChatRequest,
   ClaimRunRequest,
   ClaimRunResponse,
+  FixPullRequestRequest,
   OpenPullRequestRequest,
   PushChatRequest,
   PushToken,
@@ -77,6 +82,7 @@ import type {
   ChatHandover,
   HandOverChatRequest,
   HandoverActionRequest,
+  HandoverPreview,
   Channel,
   ChannelMineRequest,
   ChannelOrganization,
@@ -96,6 +102,12 @@ import type {
   ProjectGuide,
   UpdatePersonMemoryRequest,
   UpdateProjectGuideRequest,
+  ApproveOwnerLookRequest,
+  OwnerLook,
+  OwnerLookRow,
+  ProjectRules,
+  SetProjectRulesRequest,
+  TeamWeek,
   AgentSession,
   AgentSummary,
   AssignTaskRequest,
@@ -161,6 +173,7 @@ import type {
   SetMemberRequest,
   TeamMember,
   TeamOverview,
+  LimitBoard,
   Connection,
   ConnectRepoRequest,
   ConnectRepoResponse,
@@ -459,6 +472,9 @@ export class YcsClient {
   chatLive = (chatId: string) => this.request<ChatLive | null>('GET', `/chats/${enc(chatId)}/live`);
   chatThinking = (chatId: string, runId: string) =>
     this.request<ChatThinking>('GET', `/chats/${enc(chatId)}/thinking/${enc(runId)}`);
+  /** What the AI of this answer was given when it took over at a limit. For people only. */
+  chatBrief = (chatId: string, runId: string) =>
+    this.request<ChatBrief>('GET', `/chats/${enc(chatId)}/briefs/${enc(runId)}`);
   reportLive = (runId: string, body: ReportLiveRequest) =>
     this.request<{ ok: true; cancelRequested?: true }>('POST', `/runs/${enc(runId)}/live`, body);
   /** (1.20.0) Which lines its AI has changed so far. */
@@ -523,6 +539,18 @@ export class YcsClient {
     this.request<ProjectGuide>('GET', `/projects/${enc(project)}/guide`);
   updateProjectGuide = (project: string, body: UpdateProjectGuideRequest) =>
     this.request<ProjectGuide>('PUT', `/projects/${enc(project)}/guide`, body);
+  /** The owner's rules of a project: which makers' AIs, and paths that wait for the owner. */
+  projectRules = (project: string) =>
+    this.request<ProjectRules>('GET', `/projects/${enc(project)}/rules`);
+  /** Only an owner of the organization. */
+  setProjectRules = (project: string, body: SetProjectRulesRequest) =>
+    this.request<ProjectRules>('PUT', `/projects/${enc(project)}/rules`, body);
+  /** Only an owner: chats whose changes wait for their yes. */
+  ownerLooks = () => this.request<OwnerLookRow[]>('GET', '/owner/looks');
+  approveOwnerLook = (chatId: string, body: ApproveOwnerLookRequest) =>
+    this.request<OwnerLook>('POST', `/chats/${enc(chatId)}/owner-look`, body);
+  /** Only an owner: each repository's week, from records. */
+  teamWeek = () => this.request<TeamWeek>('GET', '/team/week');
   addProjectFile = (project: string, as: ActorRef, name: string, contents: Uint8Array | Blob) =>
     this.request<ChatFile>(
       'PUT',
@@ -564,6 +592,14 @@ export class YcsClient {
   // a chat's work, given to a teammate (1.30.0)
   handOverChat = (chatId: string, body: HandOverChatRequest) =>
     this.request<ChatHandover>('POST', `/chats/${enc(chatId)}/hand-over`, body);
+  /** What a teammate would get, before it is sent. */
+  handoverPreview = (chatId: string, as: string) =>
+    this.request<HandoverPreview>('GET', `/chats/${enc(chatId)}/hand-over${qs({ as })}`);
+  /** What became of those given from this chat, newest first. */
+  handoversFrom = (chatId: string, as: string) =>
+    this.request<ChatHandover[]>('GET', `/chats/${enc(chatId)}/handovers${qs({ as })}`);
+  takeBackHandover = (handoverId: string, body: HandoverActionRequest) =>
+    this.request<ChatHandover>('POST', `/handovers/${enc(handoverId)}/take-back`, body);
   handovers = (as: string) => this.request<ChatHandover[]>('GET', `/handovers${qs({ as })}`);
   takeHandover = (handoverId: string, body: HandoverActionRequest) =>
     this.request<ChatHandover>('POST', `/handovers/${enc(handoverId)}/take`, body);
@@ -581,6 +617,8 @@ export class YcsClient {
 
   // roles, team overview and usage (1.10.0)
   team = () => this.request<TeamOverview>('GET', '/team');
+  /** For the organisation's owner: every teammate's limits, and how often they were reached. */
+  teamLimits = () => this.request<LimitBoard>('GET', '/team/limits');
   listMembers = () => this.request<TeamMember[]>('GET', '/members');
   setMember = (body: SetMemberRequest) => this.request<TeamMember>('POST', '/members', body);
   reportUsage = (agentId: string, body: ReportUsageRequest) =>
@@ -772,9 +810,23 @@ export class YcsClient {
     this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/push`, body);
   openPullRequest = (chatId: string, body: OpenPullRequestRequest) =>
     this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/pull-request`, body);
+  /** The caller's own AIs that can read the changes of their chat: another maker's first. */
+  chatReviewers = (chatId: string, as: string) =>
+    this.request<ChatReviewers>('GET', `/chats/${enc(chatId)}/reviewers${qs({ as })}`);
+  /** Another of the caller's AIs reads the chat's changes. It spends that AI's plan. */
+  startChatReview = (chatId: string, body: StartChatReviewRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/reviews`, body);
+  /** Its findings become one message to the chat's AI. */
+  fixFromReview = (chatId: string, reviewId: string, body: ChatReviewActionRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/reviews/${enc(reviewId)}/fix`, body);
+  stopChatReview = (chatId: string, reviewId: string, body: ChatReviewActionRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/reviews/${enc(reviewId)}/stop`, body);
   /** Has the server ask GitHub; what changed comes with the chat. */
   refreshPullRequest = (chatId: string) =>
     this.request<{ ok: true }>('GET', `/chats/${enc(chatId)}/pull-request`);
+  /** Has the chat's own AI fix what its pull request needs. Only for its person. */
+  fixPullRequest = (chatId: string, body: FixPullRequestRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/pull-request/fix`, body);
   setRunPolicy = (agentId: string, body: SetRunPolicyRequest) =>
     this.request<RunPolicy>('POST', `/agents/${enc(agentId)}/run-policy`, body);
   /** (1.8.0) The owner's standing permission for the implement → review → fix loop. */
