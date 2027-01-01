@@ -18,7 +18,7 @@ import type {
 import type { Ctx, Principal } from '@ycs/storage';
 import { nameOf } from './chats';
 import type { Post } from './outbound';
-import { forgetSubscription, subscriptionsOf } from './push';
+import { forgetPerson, forgetSubscription, subscriptionsOf } from './push';
 import { needsProjects, slackNeeds } from './slack';
 import { type VapidKeys, sendPush } from './web-push';
 
@@ -143,6 +143,16 @@ export function watchWaiting(o: WaitingOptions) {
     };
   };
 
+  /**
+   * Asked at the moment something is sent, not only when their rows are read: somebody may leave
+   * in between. Who left is told nothing, and their browsers are forgotten.
+   */
+  const left = (p: Person): boolean => {
+    if (principal(p) !== null) return false;
+    forgetPerson(ctx, p.developerId, p.workspaceId);
+    return true;
+  };
+
   function people(): Person[] {
     const all = new Map<string, Person>();
     const add = (p: Person) => all.set(`${p.workspaceId}:${p.developerId}`, p);
@@ -167,7 +177,10 @@ export function watchWaiting(o: WaitingOptions) {
 
   async function rowsOf(p: Person): Promise<WaitingRow[] | null> {
     const as = principal(p);
-    if (as === null) return null;
+    if (as === null) {
+      left(p);
+      return null;
+    }
     const me = `human:${p.developerId}`;
     try {
       const [questions, handovers, chats] = (await Promise.all([
@@ -185,14 +198,17 @@ export function watchWaiting(o: WaitingOptions) {
     if (o.vapid)
       for (const sub of subscriptionsOf(ctx, p.developerId, p.workspaceId))
         for (const message of messagesOf(fresh)) {
+          if (left(p)) return;
           const how = await sendPush(o.post, o.vapid, sub, message, ctx.now());
           if (how === 'gone') forgetSubscription(ctx, sub.endpoint);
           // What this browser does not take now, it does not take a moment later either.
           if (how !== 'sent') break;
         }
     const name = nameOf(ctx, 'human', p.developerId);
-    for (const projectId of new Set(fresh.map((r) => r.projectId)))
+    for (const projectId of new Set(fresh.map((r) => r.projectId))) {
+      if (left(p)) return;
       await slackNeeds(ctx, o.post, projectId, { id: p.developerId, name }, o.dashboardUrl);
+    }
   }
 
   /** `known`: what somebody has now is not news, where they were not looked at before. */

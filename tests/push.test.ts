@@ -25,6 +25,7 @@ import {
   validVapid,
 } from '../packages/backend/src/services/web-push';
 import { YcsClient } from '../packages/client/src';
+import { removeMember } from '../packages/storage/src';
 import { startServer } from '../packages/backend/test/helpers';
 import { type ChannelWorld, channelWorld } from './channel-world';
 
@@ -100,9 +101,9 @@ async function pushService() {
 const vapid = { ...newVapidKeys(), subject: 'mailto:ops@agentycs.test' };
 const local = (url: URL) => url.hostname === '127.0.0.1';
 
-async function world(push: boolean = true) {
+async function world(push: boolean = true, waitingSettleMs = 20) {
   const service = await pushService();
-  w = await channelWorld(push ? { push: { ...vapid, allows: local }, waitingSettleMs: 20 } : {});
+  w = await channelWorld(push ? { push: { ...vapid, allows: local }, waitingSettleMs } : {});
   const fay = w.person('fay', { role: 'owner' });
   const ann = w.person('ann');
   const bob = w.person('bob');
@@ -274,12 +275,31 @@ describe('a push message when something waits', () => {
   });
 
   it('tells nothing to somebody who left the organization', async () => {
-    const { service, ann, bob, chat, device, told, w } = await world();
+    // Looked at only when asked here: else the look a moment after the handover may come first,
+    // and tell bob rightly, while he still is a member.
+    const { service, ann, bob, chat, device, told, w } = await world(true, 3_600_000);
     await bob.api.subscribePush(device(bob, '/bob-phone').body);
+    await told();
+    await ann.api.handOverChat(chat.id, { as: ann.as, to: bob.id });
+    removeMember(w.db, w.main, bob.id, w.now());
+    // Their browsers are forgotten with them.
+    expect(w.db.all('SELECT * FROM push_subscriptions')).toEqual([]);
+    await told();
+    expect(service.sent).toEqual([]);
+  });
+
+  it('forgets the browsers of somebody who left another way', async () => {
+    const { service, ann, bob, chat, device, told, w } = await world(true, 3_600_000);
+    await bob.api.subscribePush(device(bob, '/bob-phone').body);
+    await ann.api.subscribePush(device(ann, '/ann').body);
+    await told();
     await ann.api.handOverChat(chat.id, { as: ann.as, to: bob.id });
     w.db.run('DELETE FROM workspace_members WHERE developer_id = ?', bob.id);
     await told();
     expect(service.sent).toEqual([]);
+    expect(
+      w.db.all<{ developer_id: string }>('SELECT developer_id FROM push_subscriptions'),
+    ).toEqual([{ developer_id: ann.id }]);
   });
 
   it('does not tell of what waited before it was turned on', async () => {
@@ -454,6 +474,67 @@ describe('what a message says', () => {
 });
 
 describe('when the server looks', () => {
+  it('asks again who is a member at the moment of sending', async () => {
+    const { watchWaiting } = await import('../packages/backend/src/services/waiting');
+    w = await channelWorld();
+    const bob = w.person('bob');
+    const db = w.db;
+    const devices = ['one', 'two'].map((name) => ({ name, ...browser() }));
+    const subscribed = () => {
+      for (const d of devices)
+        db.run(
+          `INSERT INTO push_subscriptions (endpoint, developer_id, workspace_id, p256dh, auth, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          ...[`https://127.0.0.1/${d.name}`, bob.id, w!.main, d.keys.p256dh, d.keys.auth, w!.now()],
+        );
+    };
+    const member = db.get<Record<string, string | null>>(
+      'SELECT * FROM workspace_members WHERE developer_id = ?',
+      bob.id,
+    )!;
+    const leaves = () => db.run('DELETE FROM workspace_members WHERE developer_id = ?', bob.id);
+    const left = () => db.all('SELECT * FROM push_subscriptions');
+    const handover = (id: string) => [
+      { id, from: { name: 'ann' }, title: 'Fix the total', projectId: 'project_x' },
+    ];
+    let during: 'read' | 'send' | undefined;
+    let waits: string | undefined;
+    const sent: string[] = [];
+    const watch = watchWaiting({
+      ...{ ctx: w.s.app.ctx, authRequired: true, settleMs: 5, dashboardUrl: '', vapid },
+      // Asked as a member; gone before the answer is there.
+      read: (_as, target) => {
+        if (during === 'read') leaves();
+        return Promise.resolve(target.startsWith('/handovers') && waits ? handover(waits) : []);
+      },
+      post: (url) => {
+        sent.push(new URL(url).pathname);
+        if (during === 'send') leaves();
+        return Promise.resolve({ status: 201 });
+      },
+    });
+
+    // Leaves while what waits for them is read: nothing is sent, and their browsers are forgotten.
+    subscribed();
+    [during, waits] = ['read', 'handover_1'];
+    await watch.now();
+    expect(sent).toEqual([]);
+    expect(left()).toEqual([]);
+
+    // Leaves while the first browser is told: the second is not.
+    db.run(
+      `INSERT INTO workspace_members (${Object.keys(member).join(', ')})
+       VALUES (${Object.keys(member).map(() => '?')})`,
+      ...Object.values(member),
+    );
+    subscribed();
+    [during, waits] = ['send', 'handover_2'];
+    await watch.now();
+    expect(sent).toEqual(['/one']);
+    expect(left()).toEqual([]);
+    watch.close();
+  });
+
   it('is not for every word of an answer, but for a question in it', async () => {
     const { watchWaiting } = await import('../packages/backend/src/services/waiting');
     const read = vi.fn(() => Promise.resolve([]));

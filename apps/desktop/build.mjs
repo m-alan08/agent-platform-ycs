@@ -132,7 +132,12 @@ if (what === 'package' && !linux) {
     const out = join(run, 'node', 'unpacked');
     mkdirSync(out, { recursive: true });
     if (process.platform === 'win32')
-      execFileSync('tar', ['-xf', cache, '-C', out, `${name}/node.exe`, `${name}/LICENSE`]);
+      // By its full path: the `tar` of Git comes first on GitHub's Windows machines, reads no zip, and
+      // takes `D:` for the name of another computer.
+      execFileSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), [
+        ...['-xf', cache, '-C', out],
+        ...[`${name}/node.exe`, `${name}/LICENSE`],
+      ]);
     else execFileSync('unzip', ['-q', cache, `${name}/node.exe`, `${name}/LICENSE`, '-d', out]);
     cpSync(join(out, name, 'node.exe'), bin);
     cpSync(join(out, name, 'LICENSE'), join(run, 'node', 'LICENSE'));
