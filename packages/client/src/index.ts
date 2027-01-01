@@ -57,6 +57,7 @@ import type {
   Run,
   RunActionRequest,
   RunEvent,
+  ReportSpentRequest,
   RunHeartbeatRequest,
   RunHeartbeatResponse,
   RunPolicy,
@@ -752,6 +753,9 @@ export class YcsClient {
     this.request<RunHeartbeatResponse>('POST', `/runs/${enc(runId)}/heartbeat`, body);
   completeRun = (runId: string, body: CompleteRunRequest) =>
     this.request<Run>('POST', `/runs/${enc(runId)}/complete`, body);
+  /** For a worker: what a run had used that it does not have any more. */
+  reportSpent = (runId: string, body: ReportSpentRequest) =>
+    this.request<{ ok: true }>('POST', `/runs/${enc(runId)}/spent`, body);
   /** (1.16.0) For a worker: the chat's branch on GitHub. */
   pushToken = (runId: string, body: PushTokenRequest) =>
     this.request<PushToken>('POST', `/runs/${enc(runId)}/push-token`, body);

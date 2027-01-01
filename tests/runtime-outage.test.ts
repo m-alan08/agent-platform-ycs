@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RunUsage } from '../packages/protocol/src';
+import type { Run, RunUsage } from '../packages/protocol/src';
 import { YcsApiError, YcsClient } from '../packages/client/src';
 import {
   type OwnInput,
@@ -16,6 +16,7 @@ import {
   type WorkerOptions,
   runWorker,
 } from '../packages/client/src/runtime';
+import { reapExpiredRuns } from '../packages/backend/src/services/runs';
 import { startServer } from '../packages/backend/test/helpers';
 
 let s: Awaited<ReturnType<typeof startServer>>;
@@ -46,13 +47,13 @@ async function setup(now?: () => Date, spent?: RunUsage) {
     session: { project: 'shop', providerSessionRef: 'Claude' },
   });
   const adam = { kind: 'human' as const, id: agent.developerId };
-  const net = { down: false, failed: [] as string[] };
+  const net = { down: false, silent: '', failed: [] as string[] };
   const client = new YcsClient({
     baseUrl: s.url,
     retries: 0,
     fetch: async (input, init) => {
       const path = new URL(String(input)).pathname;
-      if (net.down) {
+      if (net.down || (net.silent && path.endsWith(net.silent))) {
         net.failed.push(path);
         throw new TypeError('fetch failed');
       }
@@ -88,8 +89,27 @@ async function setup(now?: () => Date, spent?: RunUsage) {
       ...over,
     });
   const last = async () => (await direct.getChat(chat.id)).entries.at(-1);
-  return { direct, chat, agent, net, sim, worker, last, advance: (ms: number) => (t += ms) };
+  /** Its worker dies with an answer that the server has not heard of. */
+  const dies = async () => {
+    await expect(
+      worker({
+        onPhase: (p) => {
+          if (p === 'executed') throw new SimulatedCrash('killed');
+        },
+      }),
+    ).rejects.toBeInstanceOf(SimulatedCrash);
+    net.down = false;
+    const [run] = await direct.listRuns({ project: 'shop' });
+    expect(run).toMatchObject({ status: 'running' });
+    expect(run!.usage).toBeUndefined();
+    return run!;
+  };
+  return {
+    ...{ direct, chat, agent, adam, net, sim, worker, dies, last },
+    advance: (ms: number) => (t += ms),
+  };
 }
+const keptHere = () => readdirSync(join(dir, 'runs', 'spent'));
 
 const until = async (look: () => unknown) => {
   for (let i = 0; i < 1000 && !(await look()); i++) await new Promise((r) => setTimeout(r, 20));
@@ -154,6 +174,116 @@ describe('the server is away when the model finishes', () => {
     // Reported: the copy on this computer is gone.
     const left = readdirSync(join(dir, 'runs')).filter((n) => n.endsWith('-result.json'));
     expect(left).toEqual([]);
+  }, 60_000);
+
+  type World = Awaited<ReturnType<typeof setup>>;
+  const change = (run: Run, path: string, value: unknown) =>
+    s.app.db.run(
+      `UPDATE runs SET doc = json_set(doc, '${path}', json(?)) WHERE id = ?`,
+      ...[JSON.stringify(value), run.id],
+    );
+  const reaped = (x: World) => {
+    x.advance(11_000);
+    expect(reapExpiredRuns(s.app.ctx)).toHaveLength(1);
+  };
+  it.each<[string, (x: World, run: Run) => unknown, object]>([
+    [
+      'its person cancelled it',
+      (x, run) => x.direct.cancelRun(run.id, { as: x.adam }),
+      { status: 'cancelled' },
+    ],
+    [
+      'its person cancelled it, and its lease ran out',
+      async (x, run) => {
+        await x.direct.cancelRun(run.id, { as: x.adam });
+        reaped(x);
+      },
+      { status: 'cancelled' },
+    ],
+    [
+      'its lease ran out, and its person cancelled it',
+      (x, run) => {
+        x.advance(11_000);
+        return x.direct.cancelRun(run.id, { as: x.adam });
+      },
+      { status: 'cancelled' },
+    ],
+    [
+      'its person paused it',
+      (x, run) => x.direct.pauseRun(run.id, { as: x.adam }),
+      { status: 'paused' },
+    ],
+    [
+      'that was its last attempt',
+      (x, run) => {
+        change(run, '$.maxAttempts', 1);
+        reaped(x);
+      },
+      { status: 'failed', lastError: { kind: 'worker_lost' } },
+    ],
+    [
+      'its time was up',
+      (x, run) => {
+        change(run, '$.deadlineAt', '2026-12-30T09:00:05.000Z');
+        reaped(x);
+      },
+      { status: 'failed', lastError: { kind: 'timeout' } },
+    ],
+  ])(
+    'what the answer of a worker that died used counts also when %s',
+    async (_, ends, end) => {
+      const x = await setup(undefined, { tokens: 101 });
+      const run = await x.dies();
+      await ends(x, run);
+      const before = await x.direct.getRun(run.id);
+      x.advance(11_000);
+      await x.worker();
+      const now = await x.direct.getRun(run.id);
+      expect(now).toMatchObject({ ...end, usage: { tokens: 101 } });
+      // Nobody was given it again, and what had happened to it stays as it was.
+      expect(now.attempts).toBe(1);
+      expect(now.history.slice(0, before.history.length)).toEqual(before.history);
+      expect(x.sim.calls).toHaveLength(1);
+      expect(keptHere()).toEqual([]);
+    },
+    60_000,
+  );
+
+  it('and when the next message of that chat is answered first', async () => {
+    const x = await setup(undefined, { tokens: 101 });
+    const run = await x.dies();
+    await x.direct.cancelRun(run.id, { as: x.adam });
+    await x.direct.sendToChat(x.chat.id, { as: x.adam, text: 'And boots?' });
+    x.advance(11_000);
+    const next = new SimulatedExecutor([{ ok: { reply: 'Boots too.' }, spent: { tokens: 7 } }]);
+    // Nothing that is told later gets through yet.
+    x.net.silent = '/spent';
+    await x.worker({ executor: next });
+    expect(await x.last()).toMatchObject({ type: 'answer', text: 'Boots too.' });
+    expect(keptHere()).toHaveLength(1);
+    x.net.silent = '';
+    await x.worker({ executor: next });
+    const runs = await x.direct.listRuns({ project: 'shop' });
+    expect(runs.find((r) => r.id === run.id)!.usage).toEqual({ tokens: 101 });
+    expect(runs.find((r) => r.id !== run.id)!.usage).toEqual({ tokens: 7 });
+    expect(keptHere()).toEqual([]);
+  }, 60_000);
+
+  it('a worker whose run was taken from it says what it used, and need not start again for that', async () => {
+    const x = await setup();
+    const [run] = await x.direct.listRuns({ project: 'shop' });
+    const sim = new SimulatedExecutor([{ ok: { reply: 'Shoes.' }, spent: { tokens: 60 } }]);
+    const answered = sim.execute.bind(sim);
+    sim.execute = async (input) => {
+      await x.direct.pauseRun(run!.id, { as: x.adam });
+      return answered(input);
+    };
+    const stats = await x.worker({ executor: sim, maxRuns: undefined as never });
+    expect(stats).toMatchObject({ claimed: 1, leaseLost: 1 });
+    expect(await x.direct.getRun(run!.id)).toMatchObject({
+      ...{ status: 'paused', usage: { tokens: 60 } },
+    });
+    expect(keptHere()).toEqual([]);
   }, 60_000);
 
   it.each([
