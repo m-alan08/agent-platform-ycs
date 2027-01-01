@@ -71,6 +71,18 @@ export const AgentUsage = z.object({
 });
 export type AgentUsage = z.infer<typeof AgentUsage>;
 
+/**
+ * When a limit is used up if its use goes on as it went inside the window that runs now. Worked out
+ * by the server from the readings it keeps, and only given where those carry it and the time is
+ * before the reset. An estimate, never a reading.
+ */
+export const UsagePace = z.object({
+  kind: UsageWindow.shape.kind,
+  span: UsageWindow.shape.span,
+  usedUpAt: Timestamp,
+});
+export type UsagePace = z.infer<typeof UsagePace>;
+
 export const ReportUsageRequest = z
   .object({
     usedPercent: z.number().min(0).max(100).optional(),
@@ -300,3 +312,40 @@ export const TEAM_ROUTES = {
   reportUsage: { method: 'POST', path: '/agents/:agentId/usage' },
   listUsage: { method: 'GET', path: '/agents/:agentId/usage' },
 } as const;
+
+/** How far back the founder's board counts. */
+export const LIMIT_BOARD_DAYS = 7;
+
+/** One AI on the founder's board of limits. The times are of the last `LIMIT_BOARD_DAYS` days. */
+export const LimitBoardAi = z.object({
+  id: AgentId,
+  name: z.string(),
+  provider: AgentProvider,
+  app: ConnectedApp.optional(),
+  /** Null: nothing was ever read from it. */
+  usage: AgentUsage.nullable(),
+  pace: z.array(UsagePace).optional(),
+  /** Each time it reached its limit. */
+  reached: z.array(Timestamp),
+  /** Each time another AI took over its work at a limit. */
+  takeovers: z.array(Timestamp),
+  /**
+   * When a reading of it changed: the first of each quarter of an hour, so that whoever shows it can
+   * count the days it was used in their own time zone.
+   */
+  usedAt: z.array(Timestamp),
+});
+export type LimitBoardAi = z.infer<typeof LimitBoardAi>;
+
+/** `GET /team/limits`: for the organisation's owner alone. */
+export const LimitBoard = z.object({
+  people: z.array(
+    z.object({
+      developerId: DeveloperId,
+      displayName: z.string(),
+      ais: z.array(LimitBoardAi),
+    }),
+  ),
+  generatedAt: Timestamp,
+});
+export type LimitBoard = z.infer<typeof LimitBoard>;

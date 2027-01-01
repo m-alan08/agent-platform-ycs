@@ -253,6 +253,7 @@ import {
 } from './services/channels';
 import { tellDaily } from './services/channel-events';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
+import { limitBoard } from './services/limit-board';
 import { teamOverview } from './services/team';
 import { teamWeek } from './services/week';
 import { approveOwnerLook, getRules, listOwnerLooks, setRules } from './services/rules';
@@ -582,6 +583,8 @@ export function createApp(opts: AppOptions) {
   route('POST', '/chats/:chatId/owner-look', ({ params, body }) =>
     approveOwnerLook(ctx, params.chatId!, body),
   );
+
+  route('GET', '/team/limits', () => limitBoard(ctx, me()));
   route('POST', '/stream/ticket', () => tickets.issue(me()), 201);
   route('GET', '/projects/:project/access', ({ params }) =>
     listProjectAccess(ctx, params.project!),

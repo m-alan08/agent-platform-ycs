@@ -172,6 +172,7 @@ import type {
   SetMemberRequest,
   TeamMember,
   TeamOverview,
+  LimitBoard,
   Connection,
   ConnectRepoRequest,
   ConnectRepoResponse,
@@ -615,6 +616,8 @@ export class YcsClient {
 
   // roles, team overview and usage (1.10.0)
   team = () => this.request<TeamOverview>('GET', '/team');
+  /** For the organisation's owner: every teammate's limits, and how often they were reached. */
+  teamLimits = () => this.request<LimitBoard>('GET', '/team/limits');
   listMembers = () => this.request<TeamMember[]>('GET', '/members');
   setMember = (body: SetMemberRequest) => this.request<TeamMember>('POST', '/members', body);
   reportUsage = (agentId: string, body: ReportUsageRequest) =>

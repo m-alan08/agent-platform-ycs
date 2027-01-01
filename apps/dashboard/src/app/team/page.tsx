@@ -1,12 +1,19 @@
 'use client';
 
 import { Skeleton } from '@/components/skeleton';
-import type { TeamAgent, TeamAgentStatus, TeamHandoff, TeamPerson } from '@ycs/protocol';
+import type {
+  LimitBoardAi,
+  TeamAgent,
+  TeamAgentStatus,
+  TeamHandoff,
+  TeamPerson,
+} from '@ycs/protocol';
 import Link from 'next/link';
 import { useState } from 'react';
 import { OriginBadge, ProviderMark } from '@/components/directory';
 import { KnownAbout } from '@/components/knowledge';
 import { StandingMark } from '@/components/standing';
+import { Limits } from '@/components/usage';
 import { AddPeople } from '@/components/channels/people';
 import {
   Badge,
@@ -23,6 +30,7 @@ import { api } from '@/lib/api';
 import { APP_NAME } from '@/lib/apps';
 import { usageNotes } from '@/lib/chats';
 import { relTime } from '@/lib/format';
+import { boardAi } from '@/lib/limit-board';
 import { useIdentity } from '@/lib/identity';
 import { usePaced, useResource } from '@/lib/live';
 import { type Standing, inkOf } from '@/lib/states';
@@ -53,6 +61,8 @@ export default function TeamPage() {
     ...(await api.team()),
     read: Date.now(),
   }));
+  // For the founder alone: the server refuses it to everybody else.
+  const limits = useResource(founder ? 'team-limits' : null, () => api.teamLimits());
   const people = team.data?.people ?? [];
   return (
     <>
@@ -95,6 +105,7 @@ export default function TeamPage() {
                 person={p}
                 people={people}
                 founder={session?.role === 'owner'}
+                limits={limits.data?.people.find((x) => x.developerId === p.developerId)?.ais}
               />
             ))}
           </>
@@ -114,14 +125,43 @@ function Known({ id }: { id: string }) {
   );
 }
 
+/** For the founder: each of this person's AIs, how full its limits are and how often it ran out. */
+function LimitsOf({ ais }: { ais: LimitBoardAi[] }) {
+  const board = ais.map((a) => boardAi(a));
+  return (
+    <>
+      {board.map((a) => a.ranOut && <p key={a.id}>{a.ranOut}</p>)}
+      <Fold title="Limits">
+        <ul className="space-y-4">
+          {board.map((a) => (
+            <li key={a.id}>
+              <p className="mb-2 text-xs font-medium">{a.name}</p>
+              {a.rows.length ? (
+                <div className="max-w-xs">
+                  <Limits rows={a.rows} />
+                </div>
+              ) : (
+                <p className="text-xs text-muted">{a.none}</p>
+              )}
+              {a.counts && <p className="mt-2 text-xs text-muted">{a.counts}</p>}
+            </li>
+          ))}
+        </ul>
+      </Fold>
+    </>
+  );
+}
+
 function Person({
   person,
   people,
   founder,
+  limits,
 }: {
   person: TeamPerson;
   people: TeamPerson[];
   founder: boolean;
+  limits?: LimitBoardAi[] | undefined;
 }) {
   const manager = people.find((p) => p.developerId === person.managerId);
   return (
@@ -143,6 +183,11 @@ function Person({
         </List>
       ) : (
         <p className="text-xs text-muted">No agents yet</p>
+      )}
+      {founder && !!limits?.length && (
+        <div className="mt-2 text-xs">
+          <LimitsOf ais={limits} />
+        </div>
       )}
       {founder && (
         <div className="mt-2">

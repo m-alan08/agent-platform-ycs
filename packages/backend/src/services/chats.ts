@@ -137,6 +137,7 @@ import { assertMakerAllowed, makerAllowed, onlyBlockedHere, ownerLookOf } from '
 import { broughtRefs, mayBring } from './shown';
 import { assignTask, createTask, getTaskRecord, transition, updateTask } from './tasks';
 import { MEET_LINES, OWN_LINES, TEAM_LINES, chatLines, meetLine } from './teammate-lines';
+import { paceOf } from './pace';
 import { PLATFORM_WROTE, currentUsage, hasCredential } from './usage';
 import { ASKED, REASSIGNED, isOut, stoppedAtStart, triedInVain } from './working';
 import { listProjects } from './workspace';
@@ -962,6 +963,8 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
       const sessions = listSessions(ctx, { agentId: a.id });
       const models = modelsWithLimits(ctx, a.id);
       const setup = setupOf(ctx, a.id);
+      const usage = currentUsage(ctx, a.id);
+      const pace = paceOf(ctx, a.id, usage);
       const best = sessions
         .map((s) => s.connection)
         .sort((x, y) => CONNECTION_RANK[x] - CONNECTION_RANK[y])[0];
@@ -974,7 +977,8 @@ export function aisOf(ctx: Ctx, developerId: string): ChatAi[] {
           provider: a.provider,
           ...(a.app ? { app: a.app } : {}),
           connection: presence(ctx, a.id, best ?? 'ended'),
-          usage: currentUsage(ctx, a.id),
+          usage,
+          ...(pace.length ? { pace } : {}),
           answers: a.capabilities.includes(MANAGED_RUNS),
           projectIds: [...new Set(sessions.map((s) => s.projectId))].filter(
             // Where the owner's rules leave its maker out, it is not offered and takes nothing over.

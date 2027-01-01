@@ -1048,5 +1048,22 @@ export const MIGRATIONS: string[] = [
     doc TEXT NOT NULL
   );
   CREATE INDEX chat_reviews_chat ON chat_reviews (chat_id);
+  );
+  `,
+  // What each AI's limits read over time, for the pace inside a window and the founder's board. One
+  // row per change of a window, and one of kind 'limit', without a percent, each time the AI reached
+  // its limit. Rows older than five weeks are removed as new ones come.
+  `
+  CREATE TABLE usage_readings (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL REFERENCES agents(id),
+    kind TEXT NOT NULL,
+    span TEXT,
+    used_percent REAL,
+    resets_at TEXT,
+    read_at TEXT NOT NULL
+  );
+  CREATE INDEX usage_readings_agent ON usage_readings (agent_id, kind, seq);
+  CREATE INDEX usage_readings_read ON usage_readings (read_at);
   `,
 ];
