@@ -78,7 +78,7 @@ const newest = run(
   .at(-1);
 const failures = [];
 for (const old of process.argv.slice(2)) {
-  // The apps up to 0.4.7 ask GitHub's API, which answers one address 60 times an hour.
+  // The apps up to 0.4.8 ask GitHub's API, which answers one address 60 times an hour.
   // GitHub's computers share theirs: then it waits for the next hour.
   for (;;) {
     const { rate } = JSON.parse(run('/usr/bin/curl', '-sf', 'https://api.github.com/rate_limit'));
