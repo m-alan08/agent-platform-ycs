@@ -1396,6 +1396,149 @@ describe('a computer without a checkout (F23)', () => {
   });
 });
 
+describe('going back to an earlier answer', () => {
+  /** A chat with two answers: b.txt, then c.txt. */
+  async function two() {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    await mac.work([write('c.txt', 'c\n')]);
+    const d = await x.me.getChat(chat.id);
+    const first = `agentycs/${chat.id.toLowerCase()}`;
+    return { x, mac, chat, first, entries: d.entries, to: answers(d.entries)[0]!.id };
+  }
+
+  it('the next answer has the files as they were then, on a branch of its own', async () => {
+    const { x, mac, chat, first, entries, to } = await two();
+    const back = await x.me.goBack(chat.id, { as: x.as, answer: to });
+    expect(back.chat.backTo).toBe(entries[0]!.id);
+    expect(back.entries.map((e) => e.type)).toEqual(['message', 'answer']);
+    // Going back starts nothing.
+    expect(back.chat.status.state).toBe('done');
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now d' });
+    const ex = await mac.work([write('d.txt', 'd\n')]);
+    expect(ex.calls[0]!.prompt).toContain('Now d');
+    expect(ex.calls[0]!.prompt).not.toContain('Now c');
+    // The working copy of that answer: what was added after the first answer is not in it.
+    const tree = join(dir, 'mac-trees', 'shop', `${chat.id}-${mac.id}`);
+    expect(existsSync(join(tree, 'b.txt'))).toBe(true);
+    expect(existsSync(join(tree, 'd.txt'))).toBe(true);
+    expect(existsSync(join(tree, 'c.txt'))).toBe(false);
+    const d = await x.me.getChat(chat.id);
+    expect(d.chat.backTo).toBeUndefined();
+    expect(d.branch).toMatchObject({ name: `${first}-2`, state: 'pushed' });
+    expect(x.files(`${first}-2`)).toEqual(['a.txt', 'b.txt', 'd.txt']);
+    // Nothing is lost: the branch and the chat as they were are the other version.
+    expect(x.files(first)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    const written = d.entries.findLast((e) => e.type === 'message')!;
+    expect(written).toMatchObject({ text: 'Now d', wentBack: true, versions: { index: 1 } });
+    const before = await x.me.getChat(chat.id, entries[2]!.id);
+    expect(before.entries.map((e) => ('text' in e ? e.text : ''))).toEqual(
+      entries.map((e) => ('text' in e ? e.text : '')),
+    );
+    expect(before.branch).toMatchObject({ name: first });
+    // And it goes on from its own branch.
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now e' });
+    await mac.work([write('e.txt', 'e\n')]);
+    expect(x.files(`${first}-2`)).toEqual(['a.txt', 'b.txt', 'd.txt', 'e.txt']);
+    expect(x.files(first)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+  });
+
+  it('an AI on another computer goes on from that answer too', async () => {
+    const { x, chat, first, to } = await two();
+    const cloud = await x.computer('cloud');
+    await x.me.goBack(chat.id, { as: x.as, answer: to });
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now d', agentId: cloud.id });
+    await cloud.work([write('d.txt', 'd\n')]);
+    const tree = join(dir, 'cloud-trees', 'shop', `${chat.id}-${cloud.id}`);
+    expect(readdirSync(tree).filter((f) => f.endsWith('.txt'))).toEqual([
+      'a.txt',
+      'b.txt',
+      'd.txt',
+    ]);
+    expect(x.files(`${first}-2`)).toEqual(['a.txt', 'b.txt', 'd.txt']);
+  });
+
+  it('is taken back, and is only for the chat’s own person', async () => {
+    const { x, chat, entries, to } = await two();
+    gh.allow(x.repo, 'maya', 'push');
+    const maya = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
+    const hers = new YcsClient({ baseUrl: s.url, token: maya.token! });
+    const as = { kind: 'human' as const, id: (await hers.me()).developer!.id };
+    // A teammate cannot read the chat, and cannot write as its person.
+    await expect(hers.goBack(chat.id, { as, answer: to })).rejects.toMatchObject({ status: 404 });
+    await expect(hers.goBack(chat.id, { as: x.as, answer: to })).rejects.toMatchObject({
+      status: 403,
+    });
+    // Somebody who is not in the project at all.
+    const zoe = await signIn(s.url.replace(/\/v1$/, ''), 'zoe');
+    const stranger = new YcsClient({ baseUrl: s.url, token: (zoe.token ?? zoe.setupToken)! });
+    await expect(stranger.goBack(chat.id, { as, answer: to })).rejects.toMatchObject({
+      status: expect.toSatisfy((n: number) => n === 401 || n === 403 || n === 404),
+    });
+    await expect(
+      new YcsClient({ baseUrl: s.url }).goBack(chat.id, { as: x.as, answer: to }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect((await x.me.getChat(chat.id)).chat.backTo).toBeUndefined();
+
+    // The newest answer has nothing after it.
+    const newest = answers(entries).at(-1)!.id;
+    await expect(x.me.goBack(chat.id, { as: x.as, answer: newest })).rejects.toMatchObject({
+      status: 400,
+    });
+    await x.me.goBack(chat.id, { as: x.as, answer: to });
+    const again = await x.me.goBack(chat.id, { as: x.as, answer: null });
+    expect(again.chat.backTo).toBeUndefined();
+    expect(again.entries.map((e) => e.id)).toEqual(entries.map((e) => e.id));
+  });
+
+  it('is refused while an answer is under way, and where the files were not saved', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const { chat } = await x.start('Set it up', mac.id);
+    // Its worker keeps nothing of an answer that changes what an AI reads as its orders.
+    await mac.work([write('.claude/settings.json', '{}\n')]);
+    const first = await x.me.getChat(chat.id);
+    expect(answers(first.entries)[0]).toMatchObject({ changes: null });
+    expect(answers(first.entries)[0]!.problem).toMatch(/nothing was kept/);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    const to = answers(first.entries)[0]!.id;
+    await expect(x.me.goBack(chat.id, { as: x.as, answer: to })).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/Wait for the answer/),
+    });
+    await x.me.stopChat(chat.id, { as: x.as });
+    await mac.work();
+    await expect(x.me.goBack(chat.id, { as: x.as, answer: to })).rejects.toMatchObject({
+      status: 409,
+      message: expect.stringMatching(/were not saved/),
+    });
+    expect((await x.me.getChat(chat.id)).chat.backTo).toBeUndefined();
+  });
+
+  it('where that answer is on another computer and not on GitHub, nothing begins from main', async () => {
+    const x = await world();
+    const mac = await x.computer('mac');
+    const cloud = await x.computer('cloud');
+    const { chat } = await x.start('Add b', mac.id);
+    gh.fail = (what) => (what.includes('access_tokens') ? 'drop' : undefined);
+    await mac.work([write('b.txt', 'b\n')]);
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now c' });
+    await mac.work([write('c.txt', 'c\n')]);
+    const to = answers((await x.me.getChat(chat.id)).entries)[0]!.id;
+    await x.me.goBack(chat.id, { as: x.as, answer: to });
+    await x.me.sendToChat(chat.id, { as: x.as, text: 'Now d', agentId: cloud.id });
+    const ex = await cloud.work([write('d.txt', 'd\n')]);
+    expect(ex.calls).toEqual([]);
+    const d = await x.me.getChat(chat.id);
+    expect(d.chat.status).toMatchObject({ state: 'failed' });
+    expect(JSON.stringify(d.chat.status)).toContain('on another computer');
+    expect(existsSync(join(dir, 'cloud-trees', 'shop', `${chat.id}-${cloud.id}`))).toBe(false);
+  });
+});
+
 it('an AI’s program stays for the next message in a repository too, in the same folder', async () => {
   const x = await world();
   const mac = await x.computer('mac');

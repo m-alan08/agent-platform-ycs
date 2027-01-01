@@ -48,6 +48,7 @@ import type {
   SendToChatRequest,
   StartChatRequest,
   StopChatRequest,
+  GoBackRequest,
   ClaimRunRequest,
   ClaimRunResponse,
   FixPullRequestRequest,
@@ -582,6 +583,9 @@ export class YcsClient {
   /** (1.17.0) */
   seenChat = (chatId: string, body: SeenChatRequest) =>
     this.request<{ ok: true }>('POST', `/chats/${encodeURIComponent(chatId)}/seen`, body);
+  /** Go on from an earlier answer of one's own chat, files included. `answer` null: not after all. */
+  goBack = (chatId: string, body: GoBackRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/back`, body);
   stopChat = (chatId: string, body: StopChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/stop`, body);
   /** (1.20.0) What an AI does that waits because a teammate's changed the same lines. */

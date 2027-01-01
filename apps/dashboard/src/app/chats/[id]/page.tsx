@@ -24,6 +24,7 @@ import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
 import { StopKey } from '@/components/keys';
 import { MadeFiles, SentFiles } from '@/components/files';
+import { SendComments, useLineComments } from '@/components/line-comments';
 import { Elapsed } from '@/components/live-steps';
 import { ModelMenu } from '@/components/model-menu';
 import { WithPreview } from '@/components/preview';
@@ -133,6 +134,7 @@ function ChatView({ id }: { id: string }) {
 
   // Its person comes to write: their computer is awake by then.
   const mine = !!chat && !erasesAt && me?.id === chat.ownerId;
+  useLineComments(id, mine ? me?.id : undefined);
   useEffect(() => {
     if (mine) api.wakeComputer().catch(() => {}); // most servers have none
   }, [mine]);
@@ -263,6 +265,13 @@ function ChatView({ id }: { id: string }) {
     atEnd.current = false;
     setVersion(to);
   };
+  /** Go on from an earlier answer, or not after all. Nothing is sent to any AI by this. */
+  const goBack = async (answer: string | null) => {
+    await api.goBack(id, { as, answer });
+    atEnd.current = true;
+    setVersion(undefined);
+    res.reload();
+  };
   // `branch` is about all changes up to here, so it stands at the last of them.
   const branch = (detail as ChatDetail).branch;
   const next = own ? (detail as ChatDetail).next : undefined;
@@ -342,6 +351,11 @@ function ChatView({ id }: { id: string }) {
                   entries={entries}
                   index={i}
                   onRetry={own && !busy ? (retryOf) => send({ retryOf }) : undefined}
+                  onBack={
+                    own && !busy && chat.repository && entries.slice(i + 1).some(isMessage)
+                      ? goBack
+                      : undefined
+                  }
                   onShow={show}
                 />
               )}
@@ -354,6 +368,9 @@ function ChatView({ id }: { id: string }) {
             )}
           </Fragment>
         ))}
+        {chat.backTo && !version && !erasesAt && !sending && (
+          <WentBack onUndo={own && !busy ? () => goBack(null) : undefined} />
+        )}
         {sending && !landed && <OnItsWay message={sending} />}
         {delivered && entries.at(-1)?.id === delivered && !live?.text && (
           <p role="status" className="pop !mt-1.5 origin-right text-right text-xs text-muted">
@@ -449,6 +466,9 @@ function ChatView({ id }: { id: string }) {
 
       <div className="sticky bottom-0 bg-bg px-4 pb-4" hidden={!!erasesAt}>
         <Writing>
+          {own && !!ais.length && !elsewhere && (
+            <SendComments chatId={id} onSend={(text) => post(text, [], [])} />
+          )}
           {own ? (
             <Composer
               me={me?.id}
@@ -664,6 +684,7 @@ function Entry({
       );
     return (
       <div ref={sent} className="group flex flex-col items-end gap-2">
+        {e.wentBack && <WentBack />}
         {e.files && <SentFiles files={e.files} className="max-w-[85%] justify-end" />}
         {e.text && (
           <p className="max-w-[85%] rounded-2xl bg-raised px-4 py-2.5 break-words whitespace-pre-wrap">
@@ -832,11 +853,14 @@ function TurnEnd({
   entries,
   index,
   onRetry,
+  onBack,
   onShow,
 }: {
   entries: ChatEntry[];
   index: number;
   onRetry?: ((message: string) => Promise<void>) | undefined;
+  /** Set where something came after this answer: the chat goes on from here. */
+  onBack?: ((answer: string) => Promise<void>) | undefined;
   onShow: (version: string) => void;
 }) {
   const [error, setError] = useState<string | null>(null);
@@ -848,7 +872,8 @@ function TurnEnd({
     .slice(from, index + 1)
     .findLast((e) => e.type === 'answer' && (!!e.text || !!e.files));
   const text = answer?.type === 'answer' ? answer.text : '';
-  if (!text && !onRetry && !message.answers) return null;
+  const to = entries.slice(from, index + 1).findLast((e) => e.type === 'answer')?.id;
+  if (!text && !onRetry && !message.answers && !(onBack && to)) return null;
   return (
     <div className="-mt-5 -ml-1.5">
       <div className="flex items-center">
@@ -867,6 +892,20 @@ function TurnEnd({
             }}
           />
         )}
+        {onBack && to && (
+          <SmallButton
+            label="Go back to here"
+            d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3"
+            disabled={state === 'pending'}
+            onClick={() => {
+              setError(null);
+              void run(
+                () => onBack(to),
+                (e) => setError(e.message),
+              );
+            }}
+          />
+        )}
         <Versions of={message.answers} what="answer" onShow={onShow} />
       </div>
       {error && (
@@ -875,6 +914,37 @@ function TurnEnd({
         </p>
       )}
     </div>
+  );
+}
+
+const isMessage = (e: ChatEntry) => e.type === 'message';
+
+/** The chat goes on from an earlier answer. What came after it is the other version. */
+function WentBack({ onUndo }: { onUndo?: (() => Promise<void>) | undefined }) {
+  const [error, setError] = useState<string | null>(null);
+  const [state, run] = usePending();
+  return (
+    <p
+      role="status"
+      className="flex w-full items-center gap-4 text-ui text-muted before:h-px before:flex-1 before:bg-line after:h-px after:flex-1 after:bg-line"
+    >
+      <span>
+        {error ?? 'Went back to here, files included.'}
+        {onUndo && (
+          <button
+            type="button"
+            aria-disabled={state === 'pending' || undefined}
+            onClick={() => {
+              setError(null);
+              void run(onUndo, (e) => setError(e.message));
+            }}
+            className="ms-2 py-1 text-fg underline"
+          >
+            Undo
+          </button>
+        )}
+      </span>
+    </p>
   );
 }
 

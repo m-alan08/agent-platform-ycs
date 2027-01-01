@@ -8,6 +8,7 @@ import { cx } from '@/lib/format';
 import { type Spot, glide, goInto, settle } from '@/lib/motion';
 import { changesIn } from '@/lib/preview';
 import { FileView } from './file-view';
+import { DiffLines } from './line-comments';
 import { CLOSE_MS, useStay } from './pop';
 import { Skeleton } from './skeleton';
 import { useContents } from './use-contents';
@@ -204,17 +205,7 @@ function ChangePanel({
               <bdi>{f.path}</bdi>
             </h3>
             <pre dir="ltr" className="overflow-x-auto font-mono text-xs leading-relaxed">
-              {f.diff.split('\n').map((l, j) => (
-                <span
-                  key={j}
-                  className={cx(
-                    'block min-w-fit px-5',
-                    l.startsWith('+') ? 'text-ok' : l.startsWith('-') ? 'text-bad' : 'text-muted',
-                  )}
-                >
-                  {l || ' '}
-                </span>
-              ))}
+              <DiffLines diff={f.diff} path={f.path} chatId={chatId} runId={runId} pad="px-5" />
             </pre>
           </section>
         ))
