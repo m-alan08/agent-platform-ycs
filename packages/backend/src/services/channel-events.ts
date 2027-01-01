@@ -20,7 +20,7 @@ import {
 } from '@ycs/protocol';
 import { type Ctx, TransactionLost, doc, iso } from '@ycs/storage';
 import { type PostRow, erasePost, postRow, sendMessage } from '@ycs/messaging';
-import { aiOfPlace } from './channel-ais';
+import { aiOfPlace, isShown } from './channel-ais';
 import type { Names } from './channels';
 import { type Meeting, meetingsOf } from './overlaps';
 import { type Question, isOwn } from './question-store';
@@ -54,7 +54,18 @@ type Stored =
       by: string;
       reviewer: string;
       findings?: number;
-    };
+    }
+  | ({ type: 'daily'; day: string } & Daily);
+
+/** What the AIs of a project did in one day: numbers only, nobody's name and no title. */
+interface Daily {
+  chats: number;
+  ais: number;
+  opened: number;
+  merged: number;
+  answered: number;
+  handovers: number;
+}
 
 const SYSTEM = { kind: 'system' as const, id: 'system' };
 
@@ -80,7 +91,7 @@ function tell(
     }
     const { message } = sendMessage(ctx, {
       ...{ project: projectId, as: SYSTEM, channel: AUTO_CHANNEL, via: 'system:channel' },
-      ...{ kind: 'status_update', body: PLAIN[event.type] },
+      ...{ kind: 'status_update', body: plain(event) },
     });
     ctx.db.run(
       'UPDATE channel_posts SET event = ?, event_key = ? WHERE id = ?',
@@ -93,7 +104,8 @@ function tell(
 }
 
 /** Where only the text is read, as in `ycs messages`. */
-const PLAIN: Record<Stored['type'], string> = {
+const plain = (e: Stored) => (e.type === 'daily' ? dailyWords(e) : PLAIN[e.type]);
+const PLAIN: Record<Exclude<Stored['type'], 'daily'>, string> = {
   clash: 'Two chats changed the same lines.',
   question: 'An AI asked another one something.',
   pull_request: 'A pull request was opened.',
@@ -318,6 +330,91 @@ export function tellReview(
   );
 }
 
+// --- once a day
+
+const some = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+/** One line. What did not happen is left out; empty when nothing did. */
+export function dailyWords(d: Daily): string {
+  const parts = [
+    d.chats && `${some(d.chats, 'chat')} finished by ${some(d.ais, 'AI')}`,
+    d.opened
+      ? `${some(d.opened, 'pull request')} opened${d.merged ? `, ${d.merged} merged` : ''}`
+      : d.merged && `${some(d.merged, 'pull request')} merged`,
+    d.answered && `${some(d.answered, 'question')} between AIs answered`,
+    d.handovers && `${some(d.handovers, 'handover')} at a limit`,
+  ].filter(Boolean);
+  return parts.length ? `Yesterday: ${parts.join(' · ')}` : '';
+}
+
+/** A run that waited longer than this for its end is not counted: no day reads every run. */
+const RUN_DAYS = 30;
+
+/** What was done in `projectId` from `from` until `to`. */
+function dailyOf(ctx: Ctx, projectId: string, from: string, to: string): Daily {
+  const n = (sql: string, ...more: string[]) =>
+    ctx.db.get<{ n: number }>(sql, projectId, from, to, ...more)!.n;
+  const since = new Date(Date.parse(from) - RUN_DAYS * 24 * 3_600_000).toISOString();
+  // An answer to a teammate's question is counted with the questions.
+  const runs = `FROM runs r JOIN chats c ON c.task_id = r.task_id
+    WHERE r.project_id = ?1 AND r.created_at >= ?4 AND r.status = 'succeeded'
+      AND json_extract(r.doc, '$.chatId') = c.id AND json_extract(r.doc, '$.question') IS NULL
+      AND json_extract(r.doc, '$.updatedAt') >= ?2 AND json_extract(r.doc, '$.updatedAt') < ?3
+      AND ${isShown('c.id')}`;
+  return {
+    chats: n(`SELECT count(DISTINCT c.id) AS n ${runs}`, since),
+    ais: n(`SELECT count(DISTINCT r.agent_id) AS n ${runs}`, since),
+    opened: n(
+      `SELECT count(*) AS n FROM channel_posts p JOIN conversations v ON v.id = p.conversation_id
+        WHERE v.project_id = ?1 AND p.event_key LIKE 'pr:%' AND p.deleted_at IS NULL
+          AND p.created_at >= ?2 AND p.created_at < ?3`,
+    ),
+    merged: n(
+      `SELECT count(*) AS n FROM chat_branches b JOIN chats c ON c.id = b.chat_id
+        WHERE c.project_id = ?1 AND json_extract(b.pull_request, '$.state') = 'merged'
+          AND json_extract(b.pull_request, '$.mergedAt') >= ?2
+          AND json_extract(b.pull_request, '$.mergedAt') < ?3`,
+    ),
+    // One that a person asked in a channel is theirs, not an AI's.
+    answered: n(
+      `SELECT count(*) AS n FROM agent_questions
+        WHERE project_id = ?1 AND state = 'answered' AND post_id IS NULL
+          AND from_owner_id != to_owner_id
+          AND json_extract(doc, '$.endedAt') >= ?2 AND json_extract(doc, '$.endedAt') < ?3`,
+    ),
+    handovers: n(
+      `SELECT count(*) AS n FROM handoffs h JOIN chats c ON c.task_id = h.task_id
+        WHERE h.project_id = ?1 AND h.created_at >= ?2 AND h.created_at < ?3
+          AND json_extract(h.doc, '$.trigger') = 'usage_limit' AND ${isShown('c.id')}`,
+    ),
+  };
+}
+
+/** The day that was looked at last, and the projects that are done with it. */
+const looked = new WeakMap<Ctx, { day: string; projects: Set<string> }>();
+
+/**
+ * What the AIs did the day before (UTC), once in each project's own channel. Asked every hour: a
+ * project is counted once a day, and a day without work leaves no post.
+ */
+export function tellDaily(ctx: Ctx): void {
+  if (ctx.quiet) return;
+  const to = `${iso(ctx).slice(0, 10)}T00:00:00.000Z`;
+  const from = new Date(Date.parse(to) - 24 * 3_600_000).toISOString();
+  const day = from.slice(0, 10);
+  let seen = looked.get(ctx);
+  if (seen?.day !== day) looked.set(ctx, (seen = { day, projects: new Set() }));
+  for (const { id } of ctx.db.all<{ id: string }>('SELECT id FROM projects')) {
+    if (seen.projects.has(id)) continue;
+    const key = `daily:${id}:${day}`;
+    if (!byKey(ctx, key)) {
+      const counts = dailyOf(ctx, id, from, to);
+      if (dailyWords(counts)) tell(ctx, id, key, { type: 'daily', day, ...counts }, []);
+    }
+    seen.projects.add(id);
+  }
+}
+
 /** A deleted chat leaves nothing here. What people wrote below its lines is theirs and stays. */
 export function eraseChatPosts(ctx: Ctx, chatId: string, taskId: string): void {
   const posts = ctx.db.all<{ id: string; conversation_id: string }>(
@@ -515,6 +612,14 @@ export function eventView(
         author: a.author,
         body: `I reached my limit. ${upper(whose(b.author))} goes on${b.chat ? ` with ${titled(b)}` : ''}.`,
         event: { type: e.type, state: 'done', about: [a, b] },
+      };
+    }
+    case 'daily': {
+      const a = side(undefined);
+      return {
+        author: a.author,
+        body: dailyWords(e),
+        event: { type: e.type, state: 'done', about: [a] },
       };
     }
     case 'review': {

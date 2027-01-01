@@ -73,6 +73,9 @@ import type {
   ActorRef,
   AddMemoryRequest,
   AgentQuestion,
+  ChatHandover,
+  HandOverChatRequest,
+  HandoverActionRequest,
   Channel,
   ChannelMineRequest,
   ChannelOrganization,
@@ -557,6 +560,15 @@ export class YcsClient {
   answerOverlap = (chatId: string, body: AnswerOverlapRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/overlap`, body);
   /** What teammates' AIs ask this person's ("human:<id>") and nobody has decided yet. */
+  // a chat's work, given to a teammate (1.30.0)
+  handOverChat = (chatId: string, body: HandOverChatRequest) =>
+    this.request<ChatHandover>('POST', `/chats/${enc(chatId)}/hand-over`, body);
+  handovers = (as: string) => this.request<ChatHandover[]>('GET', `/handovers${qs({ as })}`);
+  takeHandover = (handoverId: string, body: HandoverActionRequest) =>
+    this.request<ChatHandover>('POST', `/handovers/${enc(handoverId)}/take`, body);
+  dismissHandover = (handoverId: string, body: HandoverActionRequest) =>
+    this.request<ChatHandover>('POST', `/handovers/${enc(handoverId)}/dismiss`, body);
+
   questions = (as: string) => this.request<AgentQuestion[]>('GET', `/questions${qs({ as })}`);
   allowQuestion = (questionId: string, body: AllowQuestionRequest) =>
     this.request<AgentQuestion>('POST', `/questions/${enc(questionId)}/allow`, body);

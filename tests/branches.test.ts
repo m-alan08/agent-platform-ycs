@@ -502,8 +502,11 @@ describe('a pull request', () => {
     expect(b.pullRequest!.url).toBe(`${gh.url}/acme/shop/pull/${pull!.number}`);
     pull!.state = 'merged';
     await x.me.refreshPullRequest(x.chat.id);
+    const listed = async () => (await x.me.listChats()).find((c) => c.id === x.chat.id)!.landed;
     expect((await x.branch(x.chat.id))!.pullRequest!.state).toBe('merged');
     expect((await x.branch(x.chat.id))!.canOpen).toBe(false);
+    // (1.30.0) The list knows that this work is over.
+    expect(await listed()).toBe('merged');
     // Changes after that need a new one.
     await x.me.sendToChat(x.chat.id, { as: x.as, text: 'Now c' });
     await x.mac.work([write('c.txt', 'c\n')]);

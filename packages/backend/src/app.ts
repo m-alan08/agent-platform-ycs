@@ -236,6 +236,7 @@ import {
   takeQuestion,
   updateOwnSettings,
 } from './services/questions';
+import { dismissHandover, handOverChat, listHandovers, takeHandover } from './services/handovers';
 import { pauseWanted } from './services/pauses';
 import {
   createChannel,
@@ -248,6 +249,7 @@ import {
   updateChannel,
   updateMine,
 } from './services/channels';
+import { tellDaily } from './services/channel-events';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
 import { teamOverview } from './services/team';
 import { reportModels } from './services/models';
@@ -993,6 +995,19 @@ export function createApp(opts: AppOptions) {
     'POST',
     '/chats/:chatId/overlap',
     ({ params, body }) => (runsAllowed(), answerOverlap(ctx, params.chatId!, body)),
+  );
+  // --- a chat's work, given to a teammate (1.30.0)
+  route('POST', '/chats/:chatId/hand-over', ({ params, body }) =>
+    handOverChat(ctx, params.chatId!, body),
+  );
+  route('GET', '/handovers', ({ query }) => listHandovers(ctx, query.as));
+  route(
+    'POST',
+    '/handovers/:handoverId/take',
+    ({ params, body }) => (runsAllowed(), takeHandover(ctx, params.handoverId!, body)),
+  );
+  route('POST', '/handovers/:handoverId/dismiss', ({ params, body }) =>
+    dismissHandover(ctx, params.handoverId!, body),
   );
   // --- questions between AIs
   route('GET', '/questions', ({ query }) => listQuestions(ctx, query.as));
@@ -1866,6 +1881,11 @@ export function createApp(opts: AppOptions) {
       }
     } catch (e) {
       console.warn(`[ycs] erasing: ${(e as Error).message}`);
+    }
+    try {
+      tellDaily(ctx);
+    } catch (e) {
+      console.warn(`[ycs] channel: the day's post: ${(e as Error).message}`);
     }
     try {
       forgetBeforeUpdate(opts.dbPath, Date.now() - 7 * 24 * 3_600_000);

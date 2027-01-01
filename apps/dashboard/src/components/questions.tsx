@@ -196,7 +196,7 @@ export function Questions() {
   return (
     <section aria-label="Questions" className="pt-5">
       <div className="flex items-baseline justify-between px-2 pb-1">
-        <h2 className="text-xs text-muted">Questions</h2>
+        <h2 className="text-xs text-muted">Needs you</h2>
         <NotifyMe />
       </div>
       <ul className="space-y-2">

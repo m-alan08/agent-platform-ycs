@@ -30,3 +30,15 @@ export function byRepository(
 
 /** How many of a repository's chats stand there before "Show all". */
 export const FEW = 5;
+
+/**
+ * Work that is over: its pull request is merged or closed and nothing about it waits. Such a chat
+ * leaves the list for the fold at its end, as in Claude Code and Cursor, and comes back when it is
+ * written to again (new work has no pull request yet).
+ */
+export const isAway = (c: ChatListItem, open: string) =>
+  !!c.landed &&
+  !c.pinned &&
+  !c.unread &&
+  open !== `/chats/${c.id}` &&
+  (c.status.state === 'done' || c.status.state === 'stopped');

@@ -107,6 +107,11 @@ export const ChatListItem = Chat.extend({
   status: ChatStatus,
   /** (1.17.0) A teammate's AI wrote or answered here since its owner last opened it. Only for them. */
   unread: z.boolean().optional(),
+  /**
+   * (1.30.0) Its newest changes are in a pull request that is merged or closed: the work is over,
+   * so a list may put it away. Absent while the pull request is open, or there is newer work.
+   */
+  landed: z.enum(['merged', 'closed']).optional(),
 });
 export type ChatListItem = z.infer<typeof ChatListItem>;
 

@@ -21,6 +21,7 @@ export * from './followed';
 export * from './files';
 export * from './person';
 export * from './questions';
+export * from './handovers';
 export * from './channels';
 export * from './clash';
 export * from './chats';

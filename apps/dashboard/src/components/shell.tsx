@@ -7,7 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import { followFocus } from '@/lib/ring';
 import { api } from '@/lib/api';
 import { channelsIn } from '@/lib/channels';
-import { type ChatGroup, FEW, byRepository } from '@/lib/by-repository';
+import { type ChatGroup, FEW, byRepository, isAway } from '@/lib/by-repository';
 import { foldedBy, rememberFolded } from '@/lib/folded';
 import { followLooks } from '@/lib/ai-looks';
 import { markOf } from '@/lib/chats';
@@ -36,6 +36,7 @@ import { Keys } from './keys';
 import { Questions } from './questions';
 import { SignIn } from './sign-in';
 import { Skeleton } from './skeleton';
+import { NeedsYou } from './needs';
 import { StandingMark } from './standing';
 import { CLOSE_MS, Here, useStay } from './pop';
 import { Usage } from './usage';
@@ -350,16 +351,20 @@ function Chats({
   chats,
   team,
   head,
+  away,
 }: {
   title: string;
   chats: ChatListItem[];
   team?: boolean;
   /** In place of the title. */
   head?: React.ReactNode;
+  /** Those whose work is merged or closed: behind a fold at the end. */
+  away?: ChatListItem[];
 }) {
   const [all, setAll] = useState(false);
+  const [old, setOld] = useState(false);
   const groups = useGroups(chats);
-  if (!chats.length && !head) return null;
+  if (!chats.length && !head && !away?.length) return null;
   // What is new is never behind the button.
   const shown = all ? chats : chats.filter((c, i) => i < SHOWN || (c.unread && !team));
   return (
@@ -375,6 +380,14 @@ function Chats({
               Show all {chats.length}
             </button>
           )}
+        </>
+      )}
+      {!!away?.length && (
+        <>
+          <button type="button" aria-expanded={old} onClick={() => setOld(!old)} className={more}>
+            Merged <span className="tabular-nums">{away.length}</span>
+          </button>
+          {old && <ChatLinks chats={away} team={team} />}
         </>
       )}
     </section>
@@ -641,7 +654,7 @@ function SidebarContent() {
   );
   const person = usePerson();
   const search = useSearch(person.chosen);
-  const { chats } = useAttention();
+  const { chats, questions } = useAttention();
   const whose = person.others.length > 0 && (
     <div className="flex items-center justify-between gap-2 pl-2">
       <h2 className="text-xs text-muted">Team</h2>
@@ -717,9 +730,16 @@ function SidebarContent() {
             <>
               {/* On a channel's page they stand in the channel. */}
               {!(channels && path.startsWith('/channels/')) && <Questions />}
+              <NeedsYou
+                alone={(channels && path.startsWith('/channels/')) || !questions.data?.length}
+              />
               {/* One's own first: the window is for chatting, and the rest is around it. */}
               <Chats title="Pinned" chats={mine.filter((c) => c.pinned)} />
-              <Chats title="Yours" chats={mine.filter((c) => !c.pinned)} />
+              <Chats
+                title="Yours"
+                chats={mine.filter((c) => !c.pinned && !isAway(c, path))}
+                away={mine.filter((c) => isAway(c, path))}
+              />
               {channels && (
                 <>
                   <ChannelList />
