@@ -46,6 +46,7 @@ import type {
   StopChatRequest,
   ClaimRunRequest,
   ClaimRunResponse,
+  FixPullRequestRequest,
   OpenPullRequestRequest,
   PushChatRequest,
   PushToken,
@@ -771,6 +772,9 @@ export class YcsClient {
   /** Has the server ask GitHub; what changed comes with the chat. */
   refreshPullRequest = (chatId: string) =>
     this.request<{ ok: true }>('GET', `/chats/${enc(chatId)}/pull-request`);
+  /** Has the chat's own AI fix what its pull request needs. Only for its person. */
+  fixPullRequest = (chatId: string, body: FixPullRequestRequest) =>
+    this.request<{ ok: true }>('POST', `/chats/${enc(chatId)}/pull-request/fix`, body);
   setRunPolicy = (agentId: string, body: SetRunPolicyRequest) =>
     this.request<RunPolicy>('POST', `/agents/${enc(agentId)}/run-policy`, body);
   /** (1.8.0) The owner's standing permission for the implement → review → fix loop. */

@@ -54,6 +54,12 @@ export const Chat = z.object({
   agentId: AgentId.optional(),
   /** (1.15.0) Its owner keeps it at the top. */
   pinned: z.boolean().optional(),
+  /**
+   * "Keep this pull request green": while it is set, the server itself asks the chat's AI to fix
+   * failing checks, review comments and conflicts of the chat's pull request, at most
+   * `KEEP_GREEN_TRIES` times for one pull request. Absent: only when its owner clicks "Fix".
+   */
+  keepGreen: z.boolean().optional(),
   /** (1.14.0) The chosen model of each AI, by the AI's id. */
   picks: z.record(z.string(), ModelPick).optional(),
   /** (1.19.0) The chosen mode of each AI, by the AI's id. */
@@ -103,6 +109,31 @@ export const ChatStatus = z.object({
 });
 export type ChatStatus = z.infer<typeof ChatStatus>;
 
+/** (1.16.0) The pull request of a chat, as GitHub last said. */
+export const ChatPullRequest = z.object({
+  number: z.number().int(),
+  url: z.string(),
+  state: z.enum(['open', 'merged', 'closed']),
+  /** (1.23.0) Lines, as GitHub counts them. */
+  additions: z.number().int().optional(),
+  deletions: z.number().int().optional(),
+  /**
+   * The checks of its newest commit, as GitHub reports them. Absent: it has none, or the GitHub App
+   * may not read checks. `failing`: the names of those that failed, the first few.
+   */
+  checks: z
+    .object({
+      state: z.enum(['passing', 'failing', 'running']),
+      failing: z.array(z.string().max(200)).max(20),
+    })
+    .optional(),
+  /** Review comments that nobody of the chat has answered. Absent: none, or not known. */
+  comments: z.number().int().min(0).optional(),
+  /** It cannot be merged into its base as it is. */
+  conflicts: z.boolean().optional(),
+});
+export type ChatPullRequest = z.infer<typeof ChatPullRequest>;
+
 export const ChatListItem = Chat.extend({
   ownerName: z.string(),
   status: ChatStatus,
@@ -113,6 +144,11 @@ export const ChatListItem = Chat.extend({
    * so a list may put it away. Absent while the pull request is open, or there is newer work.
    */
   landed: z.enum(['merged', 'closed']).optional(),
+  /**
+   * Its newest changes are in a pull request that is open and needs something: checks fail, a review
+   * comment has no answer, or it conflicts with the base. Absent when nothing is known to be wrong.
+   */
+  pullRequest: ChatPullRequest.optional(),
 });
 export type ChatListItem = z.infer<typeof ChatListItem>;
 
@@ -247,17 +283,6 @@ export const ChatEntry = z.discriminatedUnion('type', [
   }),
 ]);
 export type ChatEntry = z.infer<typeof ChatEntry>;
-
-/** (1.16.0) The pull request of a chat, as GitHub last said. */
-export const ChatPullRequest = z.object({
-  number: z.number().int(),
-  url: z.string(),
-  state: z.enum(['open', 'merged', 'closed']),
-  /** (1.23.0) Lines, as GitHub counts them. */
-  additions: z.number().int().optional(),
-  deletions: z.number().int().optional(),
-});
-export type ChatPullRequest = z.infer<typeof ChatPullRequest>;
 
 /** (1.16.0) The changes of the shown version on GitHub. */
 export const ChatBranch = z.object({
@@ -401,6 +426,8 @@ export const UpdateChatRequest = z.object({
   as: ActorRef,
   title: z.string().trim().min(1).max(20_000).optional(),
   pinned: z.boolean().optional(),
+  /** "Keep this pull request green": see `Chat.keepGreen`. */
+  keepGreen: z.boolean().optional(),
 });
 export type UpdateChatRequest = z.input<typeof UpdateChatRequest>;
 
@@ -443,6 +470,11 @@ export const PushChatRequest = z.object({
 export type PushChatRequest = z.input<typeof PushChatRequest>;
 export const OpenPullRequestRequest = z.object({ as: ActorRef });
 export type OpenPullRequestRequest = z.input<typeof OpenPullRequestRequest>;
+/** Its owner has the chat's AI fix what the pull request needs: `POST /chats/:chatId/pull-request/fix`. */
+export const FixPullRequestRequest = z.object({ as: ActorRef });
+export type FixPullRequestRequest = z.input<typeof FixPullRequestRequest>;
+/** How often the server asks a chat's AI by itself to fix one pull request. Then its person does. */
+export const KEEP_GREEN_TRIES = 2;
 
 export const ChatPerson = z.object({ id: DeveloperId, name: z.string() });
 export type ChatPerson = z.infer<typeof ChatPerson>;
@@ -476,5 +508,6 @@ export const CHAT_ROUTES = {
   openPullRequest: 'POST /chats/:chatId/pull-request',
   /** Asks GitHub how it is now. */
   pullRequest: 'GET /chats/:chatId/pull-request',
+  fixPullRequest: 'POST /chats/:chatId/pull-request/fix',
   thinking: 'GET /chats/:chatId/thinking/:runId',
 } as const;

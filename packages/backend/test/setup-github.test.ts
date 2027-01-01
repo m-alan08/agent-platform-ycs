@@ -110,7 +110,10 @@ it('F9: makes the app with one button, and sign-in works at once and after a res
     setup_url: 'http://localhost:3317/connect',
     public: false,
     hook_attributes: { active: false },
-    default_permissions: { metadata: 'read', contents: 'write', pull_requests: 'write' },
+    default_permissions: {
+      ...{ metadata: 'read', contents: 'write', pull_requests: 'write' },
+      checks: 'read',
+    },
   });
   const done = await admin.open(back);
   expect(done.status).toBe(303);

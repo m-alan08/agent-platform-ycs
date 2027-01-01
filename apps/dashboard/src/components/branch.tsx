@@ -4,7 +4,8 @@ import type { ChatBranch, ChatChanges, PushProblem } from '@ycs/protocol';
 import { type ReactNode, useEffect, useState } from 'react';
 import { api } from '@/lib/api';
 import { changed } from '@/lib/chats';
-import { Button, usePending } from './ui';
+import { prLine, prNeeds } from '@/lib/needs';
+import { ActionButton, Button, usePending } from './ui';
 
 const PROBLEMS: Record<PushProblem, string> = {
   unreachable: 'Could not reach GitHub.',
@@ -57,6 +58,7 @@ export function BranchChanges({
   draft,
   branch: b,
   me,
+  keepGreen,
   onChange,
 }: {
   chatId: string;
@@ -65,6 +67,8 @@ export function BranchChanges({
   branch: ChatBranch;
   /** Set for the person whose chat it is. */
   me: string | undefined;
+  /** Its person has the server ask the AI by itself. */
+  keepGreen?: boolean | undefined;
   onChange: () => void;
 }) {
   const [state, run] = usePending();
@@ -143,6 +147,50 @@ export function BranchChanges({
           </a>
         )}
       </Changes>
+      {pr?.state === 'open' && (me || prLine(pr)) && (
+        <div className="mt-2 flex min-h-6 flex-wrap items-center gap-x-3 gap-y-1 px-4 text-xs text-muted">
+          {prLine(pr) && (
+            <span data-pr-line className={prNeeds(pr) ? 'text-warn' : undefined}>
+              {prLine(pr)}
+            </span>
+          )}
+          {me && prNeeds(pr) && (
+            <ActionButton
+              size="xs"
+              variant="soft"
+              pendingLabel="Sending…"
+              action={() => {
+                setError(null);
+                return api.fixPullRequest(chatId, { as: { kind: 'human', id: me } }).then(onChange);
+              }}
+              onFail={(e) => setError(e.message)}
+            >
+              Fix
+            </ActionButton>
+          )}
+          {me && (
+            <label
+              title="Its AI is asked by itself to fix failing checks, review comments and conflicts, at most twice for a pull request. That uses your plan. Nothing is merged or approved."
+              className="ml-auto flex cursor-pointer items-center gap-1.5"
+            >
+              <input
+                type="checkbox"
+                checked={!!keepGreen}
+                onChange={(e) => {
+                  setError(null);
+                  void api
+                    .updateChat(chatId, {
+                      as: { kind: 'human', id: me },
+                      keepGreen: e.target.checked,
+                    })
+                    .then(onChange, (x: Error) => setError(x.message));
+                }}
+              />
+              Keep this pull request green
+            </label>
+          )}
+        </div>
+      )}
       {note && (
         <p
           role={error || b.state === 'ask' ? 'alert' : undefined}

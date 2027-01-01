@@ -609,7 +609,11 @@ function Entry({
 }) {
   const changesOf = (changes: ChatChanges, draft = false) =>
     branch ? (
-      <BranchChanges {...{ chatId: chat.id, changes, draft, branch, me }} onChange={onBranch} />
+      <BranchChanges
+        {...{ chatId: chat.id, changes, draft, branch, me }}
+        keepGreen={chat.keepGreen}
+        onChange={onBranch}
+      />
     ) : (
       <Changes changes={changes} draft={draft}>
         {/* On GitHub the newest ones say where it all is. */}

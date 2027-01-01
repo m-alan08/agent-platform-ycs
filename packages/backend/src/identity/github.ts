@@ -42,7 +42,31 @@ const PullRequest = z.object({
   additions: z.number().int().optional(),
   deletions: z.number().int().optional(),
   head: z.object({ sha: z.string() }),
+  /** Null while GitHub works it out. Not in a list. */
+  mergeable: z.boolean().nullish(),
 });
+const CheckRuns = z.object({
+  check_runs: z.array(
+    z.object({
+      name: z.string(),
+      status: z.string(),
+      conclusion: z.string().nullish(),
+      output: z.object({ title: z.string().nullish(), summary: z.string().nullish() }).nullish(),
+    }),
+  ),
+});
+const ReviewComments = z.array(
+  z.object({
+    id: z.number().int(),
+    in_reply_to_id: z.number().int().nullish(),
+    user: z.object({ login: z.string() }).nullable(),
+    body: z.string(),
+    path: z.string().nullish(),
+    line: z.number().int().nullish(),
+  }),
+);
+/** A check that ended in one of these needs somebody. `cancelled` and `skipped` do not. */
+const FAILED = new Set(['failure', 'timed_out', 'action_required', 'startup_failure']);
 const Permissions = z.object({ push: z.boolean(), admin: z.boolean() });
 
 export interface GithubUser {
@@ -86,11 +110,32 @@ export interface GithubPullRequest extends ChatPullRequest {
   /** What its branch is at, or was when it was closed. */
   commit: string;
 }
+/** What GitHub says of an open pull request beyond its state. All of the text is other people's. */
+export interface PullRequestNeeds {
+  /** None: the commit has no checks, or the app may not read them. */
+  checks?: {
+    state: NonNullable<ChatPullRequest['checks']>['state'];
+    /** What the check says of itself, if anything: a title and the start of its summary. */
+    failing: Array<{ name: string; says: string }>;
+    /** Some are still running. */
+    running: boolean;
+  };
+  /** Review comments in threads whose last word is not one of `own`. */
+  comments: Array<{
+    id: number;
+    author: string;
+    path: string | null;
+    line: number | null;
+    body: string;
+  }>;
+}
 const pullRequestOf = (p: z.infer<typeof PullRequest>): GithubPullRequest => ({
   number: p.number,
   url: p.html_url,
   state: p.state === 'open' ? 'open' : p.merged || p.merged_at ? 'merged' : 'closed',
   commit: p.head.sha,
+  // Absent while GitHub has not worked it out.
+  ...(p.state === 'open' && typeof p.mergeable === 'boolean' ? { conflicts: !p.mergeable } : {}),
   ...(p.additions === undefined ? {} : { additions: p.additions }),
   ...(p.deletions === undefined ? {} : { deletions: p.deletions }),
 });
@@ -312,6 +357,76 @@ export class Github {
       { token },
     );
     return pullRequestOf(body);
+  }
+
+  /**
+   * The checks of a commit and the review comments of a pull request that nobody of `own` (logins)
+   * answered. Checks need the app's right to read them (`checks: read`); without it there are none
+   * here, and the rest is as good as before. GitHub's REST does not say whether a thread was
+   * resolved, so a resolved one without an answer still counts.
+   */
+  async needsOf(
+    repo: OpenedRepository,
+    number: number,
+    commit: string,
+    own: string[],
+  ): Promise<PullRequestNeeds> {
+    const path = `${this.api}${repoPath(repo.fullName)}`;
+    let token: string;
+    let checks: PullRequestNeeds['checks'];
+    try {
+      token = await this.tokenFor(repo, { pull_requests: 'read', checks: 'read' });
+      const runs = await this.pages(
+        `${path}/commits/${encodeURIComponent(commit)}/check-runs`,
+        CheckRuns,
+        (b) => b.check_runs,
+        token,
+      );
+      const failing = runs
+        .filter((r) => r.status === 'completed' && FAILED.has(r.conclusion ?? ''))
+        .map((r) => ({
+          name: r.name,
+          says: [r.output?.title, r.output?.summary].filter(Boolean).join('\n'),
+        }));
+      const running = runs.some((r) => r.status !== 'completed');
+      if (runs.length)
+        checks = {
+          state: failing.length ? 'failing' : running ? 'running' : 'passing',
+          failing,
+          running,
+        };
+    } catch (e) {
+      // The installation was not given that right, or not yet.
+      if (!(e instanceof GithubError && (e.status === 422 || e.status === 403))) throw e;
+      token = await this.tokenFor(repo, { pull_requests: 'read' });
+    }
+    const all = await this.pages(
+      `${path}/pulls/${number}/comments`,
+      ReviewComments,
+      (b) => b,
+      token,
+    );
+    const mine = new Set([...own, `${this.app.slug}[bot]`].map((l) => l.toLowerCase()));
+    // A thread is its first comment and the answers to that one.
+    const last = new Map<number, (typeof all)[number]>();
+    for (const c of all) last.set(c.in_reply_to_id ?? c.id, c);
+    const open = new Set(
+      [...last].flatMap(([thread, c]) =>
+        mine.has((c.user?.login ?? '').toLowerCase()) ? [] : [thread],
+      ),
+    );
+    const comments = all
+      .filter(
+        (c) => open.has(c.in_reply_to_id ?? c.id) && !mine.has((c.user?.login ?? '').toLowerCase()),
+      )
+      .map((c) => ({
+        id: c.id,
+        author: c.user?.login ?? 'somebody',
+        path: c.path ?? null,
+        line: c.line ?? null,
+        body: c.body,
+      }));
+    return { ...(checks ? { checks } : {}), comments };
   }
 
   /**

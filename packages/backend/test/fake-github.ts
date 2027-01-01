@@ -39,6 +39,24 @@ export interface FakePull {
   head: string;
   base: string;
   state: 'open' | 'merged' | 'closed';
+  /** Check runs of its newest commit. Read only by an installation with `checks: read`. */
+  checks?: Array<{
+    name: string;
+    status: 'queued' | 'in_progress' | 'completed';
+    conclusion?: string;
+    output?: { title?: string; summary?: string };
+  }>;
+  /** Review comments, oldest first. `replyTo`: the id of the comment its thread begins with. */
+  comments?: Array<{
+    id: number;
+    login: string;
+    body: string;
+    path?: string;
+    line?: number;
+    replyTo?: number;
+  }>;
+  /** False: it conflicts with its base. Null: GitHub has not worked it out. */
+  mergeable?: boolean | null;
 }
 interface Installation {
   id: number;
@@ -242,6 +260,7 @@ export class FakeGithub {
     merged_at: p.state === 'merged' ? new Date().toISOString() : null,
     head: { ref: p.head, sha: this.headOf(r, p.head) ?? '0'.repeat(40) },
     ...{ additions: 64, deletions: 9 },
+    mergeable: p.mergeable === undefined ? true : p.mergeable,
   });
 
   /** `git-http-backend`, for whoever has a token with the right to do that. */
@@ -460,6 +479,35 @@ export class FakeGithub {
     const may = this.visible(token.installation).filter((r) => token.repos.includes(r.id));
     if (path === '/installation/repositories')
       return page(may, (x) => ({ total_count: may.length, repositories: x.map(this.repoJson) }));
+    const more =
+      /^\/repos\/([^/]+\/[^/]+)\/(?:commits\/([^/]+)\/check-runs|pulls\/(\d+)\/comments)$/.exec(
+        path,
+      );
+    const about = more && may.find((r) => this.fullName(r) === decodeURIComponent(more[1]!));
+    if (about) {
+      const no = () => refuse(403, 'Resource not accessible by integration');
+      if (more[2]) {
+        if (!token.rights.checks) return no();
+        const runs = about.pulls.find((p) => this.headOf(about, p.head) === more[2])?.checks ?? [];
+        return page(runs, (x) => ({
+          total_count: runs.length,
+          check_runs: x.map((c, i) => ({
+            ...{ id: i + 1, name: c.name, status: c.status, conclusion: c.conclusion ?? null },
+            output: { title: c.output?.title ?? null, summary: c.output?.summary ?? null },
+          })),
+        }));
+      }
+      if (!token.rights.pull_requests) return no();
+      const pull = about.pulls.find((p) => p.number === Number(more[3]));
+      if (!pull) return refuse(404, 'Not Found');
+      return page(pull.comments ?? [], (x) =>
+        x.map((c) => ({
+          ...{ id: c.id, body: c.body, user: { login: c.login, id: this.account(c.login).id } },
+          ...{ path: c.path ?? 'a.txt', line: c.line ?? null },
+          ...(c.replyTo ? { in_reply_to_id: c.replyTo } : {}),
+        })),
+      );
+    }
     const pulled = /^\/repos\/([^/]+\/[^/]+)\/pulls(?:\/\d+)?$/.exec(path);
     const of = pulled && may.find((r) => this.fullName(r) === decodeURIComponent(pulled[1]!));
     if (of) {

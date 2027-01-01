@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { stateLine } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
-import { WHY, needsOf, wanted } from '@/lib/needs';
+import { WHY, needsOf, prNeeds, wanted } from '@/lib/needs';
 import { NotifyMe, useAttention } from './attention';
 import { NeedRow } from './need-row';
 import { OverlapChoices } from './overlap-ask';
@@ -86,6 +86,8 @@ export function NeedsYou({ alone }: { alone: boolean }) {
             <Asks key={chat.id} {...row} />
           ) : why === 'paused' ? (
             <Overlap key={chat.id} {...row} />
+          ) : why === 'pr' ? (
+            <PullRequest key={chat.id} {...row} />
           ) : (
             <NeedRow
               key={chat.id}
@@ -189,6 +191,37 @@ function Overlap({ chat, me, onDone }: Row) {
             api.answerOverlap(chat.id, { as: { kind: 'human', id: me }, choice }).then(onDone)
           }
         />
+      )}
+    </NeedRow>
+  );
+}
+
+/** Its pull request needs work: the chat's own AI is asked to do it, with what GitHub says. */
+function PullRequest({ chat, me, onDone }: Row) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <NeedRow
+      mark="needs"
+      title={chat.title}
+      text={chat.pullRequest && prNeeds(chat.pullRequest)}
+      href={`/chats/${chat.id}`}
+    >
+      <ActionButton
+        size="xs"
+        variant="soft"
+        pendingLabel="Sending…"
+        action={() => {
+          setError(null);
+          return api.fixPullRequest(chat.id, { as: { kind: 'human', id: me } }).then(onDone);
+        }}
+        onFail={(e) => setError(e.message)}
+      >
+        Fix
+      </ActionButton>
+      {error && (
+        <p role="alert" className="text-xs break-words text-bad">
+          {error}
+        </p>
       )}
     </NeedRow>
   );

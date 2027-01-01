@@ -308,6 +308,23 @@ export function pushAgain(ctx: Ctx, chatId: string, input: unknown): { ok: true 
   });
 }
 
+/** Without what only the server keeps: the commit, and when it was merged. */
+export const shownPullRequest = (pr: ChatPullRequest): ChatPullRequest => ({
+  ...{ number: pr.number, url: pr.url, state: pr.state },
+  ...(pr.state === 'open' && pr.checks ? { checks: pr.checks } : {}),
+  ...(pr.state === 'open' && pr.comments ? { comments: pr.comments } : {}),
+  ...(pr.state === 'open' && pr.conflicts ? { conflicts: true } : {}),
+});
+/** Something on it waits for somebody: its checks failed, a comment has no answer, or it conflicts. */
+export const needsSomething = (pr: ChatPullRequest) =>
+  pr.state === 'open' && (pr.checks?.state === 'failing' || !!pr.comments || !!pr.conflicts);
+
+/** What is saved of a branch's pull request, with the commit it was last seen at. */
+export function savedPull(ctx: Ctx, chatId: string, name: string) {
+  const saved = branchOf(ctx, chatId, name)?.pull_request;
+  return saved ? (JSON.parse(saved) as SavedPullRequest) : undefined;
+}
+
 /** The newest push among these answers. */
 function newestPush(ctx: Ctx, runs: Run[]): PushRow | undefined {
   for (const r of runs.toReversed()) {
@@ -347,7 +364,7 @@ export function branchOfVersion(ctx: Ctx, runs: Run[]): ChatBranch | undefined {
     name: r.branch,
     state: r.state === 'replaced' ? 'waiting' : r.state,
     ...(r.problem ? { problem: r.problem } : {}),
-    ...(pr ? { pullRequest: { number: pr.number, url: pr.url, state: pr.state } } : {}),
+    ...(pr ? { pullRequest: shownPullRequest(pr) } : {}),
     canOpen:
       !nothing &&
       r.state === 'pushed' &&
