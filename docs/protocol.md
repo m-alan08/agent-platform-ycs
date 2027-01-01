@@ -147,6 +147,37 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.32.0 (additive: what a pull request needs, a second AI's review, limits over time, the owner's rules)
+
+Eleven of the features in `brain/Feature-research.md`. Everything is optional or new; an older server answers 404 for
+the new routes and the dashboard then shows none of it.
+
+- **A pull request is followed.** `ChatPullRequest.checks { state: passing|failing|running, failing: string[] }`,
+  `.comments`, `.conflicts`; `ChatListItem.pullRequest`, only when something is wrong; `Chat.keepGreen` and
+  `UpdateChatRequest.keepGreen` (off unless set); `POST /chats/:chatId/pull-request/fix` (`FixPullRequestRequest`) sends
+  the chat's AI what is wrong, quoted as information. With `keepGreen` the server sends it itself, at most
+  `KEEP_GREEN_TRIES` (2) times per pull request. The server never merges or approves. The description of a pull request
+  the server opens now says what was asked, what the worker saw, and what only the AI says.
+- **Another AI of the person reads the changes.** `ChatReview`, `ChatReviewer`, `ChatReviewers`,
+  `StartChatReviewRequest`, `ChatReviewActionRequest`; `ChatDetail.reviews`; `GET /chats/:chatId/reviewers?as=`,
+  `POST /chats/:chatId/reviews`, `POST /chats/:chatId/reviews/:reviewId/fix` and `/stop`. It is an ordinary review run
+  without `chatId`: the chat's turns and its AI are untouched.
+- **Limits over time.** `UsagePace { kind, span?, usedUpAt }` and `ChatAi.pace`; `GET /team/limits` for an owner only
+  (`LimitBoard`, `LimitBoardAi`, `LIMIT_BOARD_DAYS` = 7).
+- **Waiting for a reset, and the brief at a takeover.** `ChatStatus.continues { agentId, agentName, at, tries }` and
+  `ChatStatus.gaveUp`; `MAX_CONTINUES` = 3; a `switch` entry may carry `brief` and `back`; `ChatBrief` and
+  `GET /chats/:chatId/briefs/:runId`, for the chat's person and the founder.
+- **Handovers.** `HandOverChatRequest.said?` and `.tried?` (`MAX_HANDOVER_SAID` 6,000, `MAX_HANDOVER_TRIED` 2,000);
+  `GET /chats/:chatId/hand-over?as=` answers a `HandoverPreview`; `GET /chats/:chatId/handovers?as=`;
+  `POST /handovers/:handoverId/take-back`; `ChatHandover.state` may be `withdrawn`, with `decidedAt`;
+  `ChatListItem.waitsFor { name, why: handover|question }`, only for the chat's own person.
+- **For the owner** (`owner.ts`): `GET /team/week` (`TeamWeek`, by repository, no ranking of people);
+  `GET`/`PUT /projects/:project/rules` (`ProjectRules`: makers not allowed there, paths that wait for the owner);
+  `ChatDetail.ownerLook`; `GET /owner/looks`; `POST /chats/:chatId/owner-look`. A chat whose changes touch such a path
+  gets 409 for "Create PR" until an owner said yes to that commit.
+- GitHub App: new apps ask for `checks: read`. An existing app must add "Checks: Read-only"; without it the checks are
+  absent, comments and conflicts are still read.
+
 ### 1.31.0 (additive: when a chat tries again)
 
 - `ChatStatus.until` is also set while `queued`, when its AI answered "too many requests": it is tried again then.
