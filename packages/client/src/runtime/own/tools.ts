@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import { sep } from 'node:path';
 import {
   type BesideResponse,
+  MAX_GUIDE_LINE,
   MAX_MEMORY_TEXT,
   MAX_QUESTION,
   MAX_QUESTIONS,
@@ -18,7 +19,10 @@ import {
   type RunOutput,
 } from '@ycs/protocol';
 
-export type Collected = Pick<RunOutput, 'questions' | 'teamMessages' | 'remember' | 'needsPicture'>;
+export type Collected = Pick<
+  RunOutput,
+  'questions' | 'teamMessages' | 'remember' | 'proposal' | 'needsPicture'
+>;
 
 interface Turn {
   beside: string;
@@ -27,6 +31,8 @@ interface Turn {
   workdir: string;
   /** The person lets their AIs remember. */
   remembers: boolean;
+  /** This answer may propose one line for the project's guide. */
+  proposes?: boolean;
   draws: boolean;
   got: Collected;
 }
@@ -82,6 +88,12 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { text: text('One sentence') }, required: ['text'] },
   },
   {
+    name: 'propose_for_guide',
+    description:
+      'Proposes one short sentence for the guide of this project, which every teammate’s AI is given: where something lives, what was tried and failed, a rule of the code. The person decides whether it is added. Only what you saw yourself in this work. Never a password, and nothing about a person. Most answers need it not at all.',
+    inputSchema: { type: 'object', properties: { text: text('One sentence') }, required: ['text'] },
+  },
+  {
     name: 'needs_picture',
     description:
       'Only when the person wants a picture such as a photo or a painting and you cannot make one: shows them how to get it.',
@@ -96,9 +108,11 @@ const toolsFor = (t: Turn) =>
       ? t.look
       : name === 'remember'
         ? t.remembers
-        : name === 'needs_picture'
-          ? !t.draws
-          : t.look || t.beside,
+        : name === 'propose_for_guide'
+          ? t.proposes
+          : name === 'needs_picture'
+            ? !t.draws
+            : t.look || t.beside,
   );
 
 const ABOUT = 'Agentycs shows this chat to the person and their team.';
@@ -161,6 +175,12 @@ async function use(t: Turn, name: string, a: Record<string, unknown>) {
         return say('Not remembered.', true);
       (t.got.remember ??= []).push(one);
       return say('Remembered.');
+    }
+    case 'propose_for_guide': {
+      const one = get('text').replace(/\s+/g, ' ').slice(0, MAX_GUIDE_LINE);
+      if (!t.proposes || !one || t.got.proposal) return say('Not proposed.', true);
+      t.got.proposal = one;
+      return say('The person sees it under your answer and decides.');
     }
     case 'needs_picture':
       if (t.draws) return say('You can make pictures yourself.', true);

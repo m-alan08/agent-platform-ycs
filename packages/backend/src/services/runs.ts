@@ -7,6 +7,7 @@ import { canWake } from '../computers/known';
 import { closeParts, hasParts } from './parts';
 import { hasFiles, keepAbilities } from './files';
 import { takeMemories } from './person-memory';
+import { takeProposal } from './shared';
 import { workspaceEvidenceProblem } from './evidence';
 import {
   type ActorRef,
@@ -1548,6 +1549,7 @@ export function heartbeatRun(ctx: Ctx, id: string, input: unknown) {
     assertActor(ctx, req.as);
     const r = held(ctx, id, req.as, req.leaseToken);
     takeMemories(ctx, r, req.checkpoint?.output);
+    takeProposal(ctx, r, req.checkpoint?.output, false);
     sawWorker(ctx, req.as.id);
     if (r.lease?.workerId) recordWorkerSeen(ctx, req.as.id, r.lease.workerId);
     const now = iso(ctx);
@@ -1654,6 +1656,8 @@ export function completeRun(ctx: Ctx, id: string, input: unknown): Run {
     const r = held(ctx, id, req.as, req.leaseToken);
     takeMemories(ctx, r, req.checkpoint?.output);
     takeMemories(ctx, r, req.result?.output);
+    takeProposal(ctx, r, req.checkpoint?.output, false);
+    takeProposal(ctx, r, req.result?.output, req.outcome === 'succeeded');
     const now = iso(ctx);
     const usage = mergeUsage(r.usage, req.usage);
     const workerId = r.lease?.workerId;

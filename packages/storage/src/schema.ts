@@ -1064,4 +1064,42 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX usage_readings_agent ON usage_readings (agent_id, kind, seq);
   CREATE INDEX usage_readings_read ON usage_readings (read_at);
   `,
+  // What one person lets teammates have, by their own choice. `guide_proposals`: a line that a
+  // chat's AI proposes for the project's guide, until its person adds or dismisses it.
+  // `guide_learned`: the lines that people added, apart from the guide that people write.
+  // `chat_guests`: the one teammate whom a chat's owner let into that chat.
+  `
+  CREATE TABLE guide_proposals (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX guide_proposals_chat ON guide_proposals (chat_id);
+  CREATE TABLE guide_learned (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    by_id TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX guide_learned_project ON guide_learned (project_id, created_at);
+  CREATE TABLE chat_guests (
+    chat_id TEXT PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+    developer_id TEXT NOT NULL,
+    can_write INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX chat_guests_person ON chat_guests (developer_id);
+  -- Whoever leaves the project, or the organisation, is out of its chats for good.
+  CREATE TRIGGER chat_guests_left_project AFTER DELETE ON project_access BEGIN
+    DELETE FROM chat_guests WHERE developer_id = OLD.developer_id
+      AND chat_id IN (SELECT id FROM chats WHERE project_id = OLD.project_id);
+  END;
+  CREATE TRIGGER chat_guests_left_workspace AFTER DELETE ON workspace_members BEGIN
+    DELETE FROM chat_guests WHERE developer_id = OLD.developer_id
+      AND chat_id IN (SELECT c.id FROM chats c JOIN projects p ON p.id = c.project_id
+                       WHERE p.workspace_id = OLD.workspace_id);
+  END;
+  `,
 ];

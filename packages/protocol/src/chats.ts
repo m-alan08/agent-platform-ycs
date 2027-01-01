@@ -26,6 +26,7 @@ import {
 } from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
+import { ChatGuest } from './shared';
 import { AgentQuestion, QuestionId } from './questions';
 import { ChatFrom, FollowedApp } from './followed';
 import { AgentMode, ModeId } from './mirror';
@@ -178,6 +179,13 @@ export const ChatListItem = Chat.extend({
    * comment has no answer, or it conflicts with the base. Absent when nothing is known to be wrong.
    */
   pullRequest: ChatPullRequest.optional(),
+  /**
+   * The caller is not its owner: the owner let them in, to read it, or to read it and write in it.
+   * They can do nothing else with it.
+   */
+  guest: z.enum(['read', 'write']).optional(),
+  /** Whom its owner let in. Only for its owner. */
+  letIn: ChatGuest.optional(),
 });
 export type ChatListItem = z.infer<typeof ChatListItem>;
 
@@ -225,6 +233,8 @@ export const ChatEntry = z.discriminatedUnion('type', [
     id: idOf('chatMessage'),
     text: z.string(),
     teammates: z.array(ChatTeammate),
+    /** Not the chat's owner wrote it but a teammate whom the owner let in. */
+    by: z.object({ id: DeveloperId, name: z.string() }).optional(),
     /** (1.15.0) What the person attached. */
     files: z.array(ChatFile).optional(),
     /** (1.15.0) It was edited: every version of it. */
@@ -260,6 +270,11 @@ export const ChatEntry = z.discriminatedUnion('type', [
     needsPicture: z.boolean().optional(),
     /** (1.15.0) What it added to the person's memory. Only for those who may read that. */
     remembered: z.array(Remembered).optional(),
+    /**
+     * A line its AI proposes for the project's guide, which nobody decided on yet. Only for the
+     * chat's own person: see `SHARED_ROUTES.addProposal`.
+     */
+    proposal: z.string().optional(),
     at: Timestamp,
   }),
   z.object({

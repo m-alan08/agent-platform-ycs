@@ -36,6 +36,7 @@ export const ID_PREFIX = {
   memory: 'mry',
   question: 'qst',
   handover: 'hov',
+  guideLine: 'gdl',
   computer: 'cmp',
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;

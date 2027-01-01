@@ -80,6 +80,10 @@ import type {
   AgentQuestion,
   ChatHandover,
   HandOverChatRequest,
+  AddProposalRequest,
+  ChatGuests,
+  DismissProposalRequest,
+  LetInRequest,
   HandoverActionRequest,
   HandoverPreview,
   Channel,
@@ -588,6 +592,29 @@ export class YcsClient {
   answerOverlap = (chatId: string, body: AnswerOverlapRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/overlap`, body);
   /** What teammates' AIs ask this person's ("human:<id>") and nobody has decided yet. */
+  // what a chat's person lets teammates have
+  /** The line its AI proposed enters the project's guide, as written or as its person changed it. */
+  addProposal = (chatId: string, runId: string, body: AddProposalRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/proposals/${enc(runId)}/add`, body);
+  dismissProposal = (chatId: string, runId: string, body: DismissProposalRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/proposals/${enc(runId)}/dismiss`, body);
+  /** By who added the line, or an owner of the organisation. */
+  removeLearned = (project: string, lineId: string, as: ActorRef) =>
+    this.request<ProjectGuide>(
+      'DELETE',
+      `/projects/${enc(project)}/guide/learned/${enc(lineId)}${qs({ as: actorKey(as) })}`,
+    );
+  /** Who is let into a chat, and who could be. Only for its owner. */
+  chatGuests = (chatId: string, as: ActorRef) =>
+    this.request<ChatGuests>('GET', `/chats/${enc(chatId)}/guest${qs({ as: actorKey(as) })}`);
+  /** One teammate of the project, to read the chat, or to read it and write in it. */
+  letIn = (chatId: string, body: LetInRequest) =>
+    this.request<ChatGuests>('PUT', `/chats/${enc(chatId)}/guest`, body);
+  /** The owner ends it, or the teammate goes. */
+  endGuest = (chatId: string, as: ActorRef) =>
+    this.request<{ ok: true }>('DELETE', `/chats/${enc(chatId)}/guest${qs({ as: actorKey(as) })}`);
+  /** The chats the caller was let into. */
+  sharedChats = () => this.request<ChatListItem[]>('GET', '/chats/shared');
   // a chat's work, given to a teammate (1.30.0)
   handOverChat = (chatId: string, body: HandOverChatRequest) =>
     this.request<ChatHandover>('POST', `/chats/${enc(chatId)}/hand-over`, body);
