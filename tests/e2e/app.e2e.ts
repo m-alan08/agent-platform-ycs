@@ -244,15 +244,19 @@ async function laterAndThenTheButton() {
   check(true, 'update: a click loads it and says how far it is');
   await ends;
   const installed = program.replace(/\/Contents\/.*/, '');
-  const version = () =>
-    execFileSync(
-      '/usr/bin/plutil',
-      [
-        ...['-extract', 'CFBundleShortVersionString', 'raw'],
-        join(installed, 'Contents/Info.plist'),
-      ],
-      { encoding: 'utf8' },
-    ).trim();
+  const version = () => {
+    try {
+      const info = join(installed, 'Contents/Info.plist');
+      return execFileSync(
+        '/usr/bin/plutil',
+        ['-extract', 'CFBundleShortVersionString', 'raw', info],
+        { encoding: 'utf8', stdio: 'pipe' },
+      ).trim();
+    } catch {
+      // Between the two renames there is none.
+      return '';
+    }
+  };
   const beside = join(installed, '..');
   await until(
     'the new one, open, and nothing left of the old one',
