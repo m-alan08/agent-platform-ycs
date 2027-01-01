@@ -388,7 +388,10 @@ try {
     'hand over: not to oneself',
   );
   await give.getByRole('button', { name: 'Bob' }).click();
-  await hers.getByText(/Handed to Bob|Waiting on Bob/).first().waitFor();
+  await hers
+    .getByText(/Handed to Bob|Waiting on Bob/)
+    .first()
+    .waitFor();
   check(true, 'hand over: from the chat’s own menu, to a teammate');
   const his = await open(bob, 'light');
   const waits = his.getByRole('region', { name: 'Needs you' });
