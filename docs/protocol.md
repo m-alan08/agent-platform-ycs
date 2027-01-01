@@ -343,14 +343,20 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
   - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
     the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
-    done. Workers up to 1.29.0 sent the `usage` only with the end, when its person had been told already.
+    done. Workers up to 1.30.0 sent the `usage` only with the end, when its person had been told already.
   - That `usage` is of the whole run: what earlier attempts used, as `run.usage` of the claim says, and the answers of
-    this one. A failed attempt says it too. Workers up to 1.29.0 told of their own attempt, and the most that one had
+    this one. A failed attempt says it too. Workers up to 1.30.0 told of their own attempt, and the most that one had
     used counted.
   - An answer that ended in an error, or that was of no use, counts as well when the provider's program said what it
-    used. A worker keeps that on its computer from the moment it is said. When it dies before the server has heard, the
-    next one on that computer starts from it: it tells the server before the AI is asked anything else, or together with
-    the answer if that was kept too.
+    used. A worker keeps that on its computer from the moment it is said, until the server has it.
+  - **`POST /runs/:id/spent`** `{ as, lease, usage }` (new) takes it from a worker that does not have the run any more:
+    it had died, or the run was cancelled, paused, ended or given to another one before the server heard. The next
+    worker of the same agent on that computer calls it before it asks for work, and one that lost a run does so itself.
+    `lease` is the SHA-256 (hex) of the lease token of that attempt, which gives no other right to the run; 409 for any
+    other, 403 for another agent's run. Only the last 20 attempts can. `usage` only goes up. Nothing else of the run
+    changes, whatever its status: one that was cancelled stays that, and one that goes on is held to its budget at its
+    next heartbeat, or is not given out. Runs claimed before the server had this cannot be told of. With an older
+    server the worker says it once it has the run again, before the AI is asked anything else.
 - **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
   person: it does not say which project it is from.
 - **Workers of an earlier version** go on as before until a run of the task is stopped or paused. After that the server

@@ -32,6 +32,7 @@ import {
   requestRunForReview,
   suspendLeasedRuns,
   renewAfterDowntime,
+  reportSpent,
   reportedBefore,
   owe,
   resumeRun,
@@ -1280,6 +1281,11 @@ export function createApp(opts: AppOptions) {
         ...(pauseWanted(ctx, params.runId!) ? { pause: true } : {}),
       }
     ),
+  );
+  route(
+    'POST',
+    '/runs/:runId/spent',
+    ({ params, body }) => (runsAllowed(), reportSpent(ctx, params.runId!, body)),
   );
   /** (1.20.0) Which lines of which files its AI has changed so far. */
   route(

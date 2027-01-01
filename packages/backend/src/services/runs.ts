@@ -3,6 +3,7 @@
  * See docs/runtime.md. SQLite serialises writers, so a claim inside one transaction is atomic.
  */
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { canWake } from '../computers/known';
 import { closeParts, hasParts } from './parts';
 import { hasFiles, keepAbilities } from './files';
@@ -31,6 +32,7 @@ import {
   CreateRunRequest,
   RunActionRequest,
   ReportLiveRequest,
+  ReportSpentRequest,
   RunHeartbeatRequest,
   SetRunPolicyRequest,
   actorKey,
@@ -47,6 +49,7 @@ import {
   type Ctx,
   AppError,
   assertActor,
+  conflict,
   chatScope,
   doc,
   docs,
@@ -522,6 +525,7 @@ export function publicRun(record: Run): Run {
   const {
     owes: _owes,
     reported: _reported,
+    leases: _leases,
     knew: _knew,
     ...r
   } = record as Owing & Reported & Began;
@@ -1581,7 +1585,8 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
           : undefined);
       // One whose answer is there already, or may be on its computer, asks nothing of the provider.
       const asks = !wasRunning && !r.checkpoint?.output;
-      const claimed: Run = {
+      const token = ulid();
+      const claimed: Reported = {
         ...move(
           ctx,
           { ...(asks ? begins(ctx, r) : r), attempts: r.attempts + 1 },
@@ -1589,7 +1594,8 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
           wasRunning ? 'reclaimed after an expired lease' : `claimed by ${req.workerId}`,
           req.workerId,
         ),
-        lease: { workerId: req.workerId, token: ulid(), expiresAt },
+        lease: { workerId: req.workerId, token, expiresAt },
+        leases: [...((r as Reported).leases ?? []), leaseHash(token)].slice(-MAX_LEASES),
         ...(deadlineAt ? { deadlineAt } : {}),
       };
       delete claimed.pause;
@@ -1789,8 +1795,13 @@ export function runSooner(ctx: Ctx, id: string): void {
   if (r.status === 'queued' && r.runAt > now) save(ctx, { ...r, runAt: now, updatedAt: now });
 }
 
-/** Its worker's last report: under which lease (hashed, a lease is a capability) and what it said. */
-type Reported = Run & { reported?: { lease: string; outcome: string } };
+/**
+ * Its worker's last report: under which lease (hashed, a lease is a capability) and what it said. And the
+ * leases that its attempts had, hashed as well.
+ */
+type Reported = Run & { reported?: { lease: string; outcome: string }; leases?: string[] };
+/** One that waits for a limit is tried again every hour: of so many attempts the last ones are enough. */
+const MAX_LEASES = 20;
 const leaseHash = (token: string) => createHash('sha256').update(token).digest('hex');
 
 /**
@@ -1807,6 +1818,33 @@ export function reportedBefore(ctx: Ctx, id: string, input: unknown): Run | null
     r.reported?.lease === leaseHash(req.leaseToken) &&
     r.reported.outcome === req.outcome;
   return same ? publicRun(r) : null;
+}
+
+/**
+ * What an attempt had used, said by a worker that could not say it in time: it died, or the run was taken from
+ * it. Whoever had the run may still say so once it has ended. That changes nothing else about the run: how it
+ * ended stays, and one that goes on is held to its budget at its next sign of life or claim.
+ */
+export function reportSpent(ctx: Ctx, id: string, input: unknown): { ok: true } {
+  const req = ReportSpentRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const r = getRunRecord(ctx, id) as Reported;
+    if (r.agent.id !== req.as.id) throw forbidden('this run belongs to another agent');
+    if (!r.leases?.includes(req.lease)) throw conflict('no attempt at this run had that lease');
+    const usage = mergeUsage(r.usage, req.usage)!;
+    if (isDeepStrictEqual(usage, r.usage)) return { ok: true };
+    save(ctx, { ...r, usage });
+    recordRunEvent(ctx, {
+      runId: r.id,
+      projectId: r.projectId,
+      event: 'run.spent',
+      attempt: r.attempts,
+      message: 'its worker said later what it had used',
+      data: { usage },
+    });
+    return { ok: true };
+  });
 }
 
 export function completeRun(ctx: Ctx, id: string, input: unknown): Run {

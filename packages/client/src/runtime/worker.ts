@@ -4,7 +4,7 @@
  * from the run (not the attempt), so a crash at any point never duplicates a side effect.
  * See docs/runtime.md.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import type {
@@ -15,7 +15,6 @@ import type {
   RunBrief,
   RunCheckpoint,
   RunOutput,
-  RunUsage,
   RunWorkspaceResult,
   ShowJob,
   Task,
@@ -45,6 +44,7 @@ import { type Named, NamedPlaces, hasSecret, judge, readFileOf } from './own/nam
 import { OwnTools } from './own/tools';
 import { answerQuestion } from './question';
 import { endLeftTrees, forgetTrees } from './process-tree';
+import { SpentHere } from './spent';
 import { howToLock } from './sandbox';
 import { liveReporter } from './live';
 import type { UsageReading } from './usage';
@@ -352,6 +352,11 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const { own } = o.executor;
   const places = placesOf(o);
   places.tidy();
+  const spentHere = new SpentHere(
+    join(o.workRoot ?? join(tmpdir(), 'ycs-runs'), 'spent'),
+    o.agentId,
+  );
+  spentHere.tidy();
   const tools = new OwnTools();
   /** The modes that ask nothing any more, as the program last named them. */
   let unasked = new Set<string>();
@@ -500,6 +505,8 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
         // After sleep, or without the server for longer than a lease lasts, it would give out the
         // answers that wait here again, also to this worker: they say first that they are held.
         await Promise.all([...holding].map((fresh) => fresh()));
+        // Before it gives out more: a run that is past its budget by this need not be given out.
+        await spentHere.tell((id, it) => o.client.reportSpent(id, { as, ...it }), isTransient);
         ({
           run,
           push: job,
@@ -572,7 +579,10 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           { refreshModels, couldNotStart: () => lookAgain() },
           codeOk,
           !!draws,
-          { tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones, places, holding },
+          {
+            ...{ tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones, places },
+            ...{ holding, spentHere },
+          },
         );
         stats[outcome]++;
         return outcome;
@@ -678,6 +688,7 @@ async function processRun(
     clones: Clones | undefined;
     places: NamedPlaces;
     holding: Set<() => Promise<void>>;
+    spentHere: SpentHere;
   },
 ): Promise<'succeeded' | 'failed' | 'cancelled' | 'leaseLost' | 'revoked' | 'abandoned'> {
   const as = { kind: 'agent' as const, id: o.agentId };
@@ -713,9 +724,18 @@ async function processRun(
   /**
    * (1.26.0) What the provider said the run's answers used, those of earlier attempts too. It goes with
    * every sign of life, not only with the end: a run over its budget is stopped before others see that
-   * it is done. And it is kept on this computer until then (`keepHere`).
+   * it is done. And it is kept on this computer until the server has it (`SpentHere`).
    */
-  let spent = run.usage;
+  const spentNow = setup.spentHere.attempt(run.id, token);
+  /** The server may not know yet what attempts before this one used. */
+  const untold = spentNow.before();
+  let spent = spentAtLeast(run.usage, untold);
+  /** What went with the end of the run. */
+  let reported = spent;
+  const used = () => {
+    reported = spent;
+    return spent ? { usage: spent } : {};
+  };
   const beat = async (extra?: Omit<RunCheckpoint, 'at'>, required = !!extra) => {
     if (extra) checkpoint = { ...checkpoint, ...extra };
     const asked = Date.now();
@@ -799,24 +819,6 @@ async function processRun(
     if (sid !== checkpoint.providerSessionId)
       beat({ providerSessionId: sid, step: 0, ...isolation }).catch(() => {});
   };
-  /**
-   * What the server may not have heard yet when this worker dies: what the run's answers used, and the
-   * answer of a chat. Written beside and then moved there, so that what was kept before is never lost.
-   */
-  const keepHere = (answer?: Omit<RunCheckpoint, 'at'>) => {
-    try {
-      mkdirSync(workRoot, { recursive: true });
-      const kept = {
-        runId: run.id,
-        ...(spent ? { usage: spent } : {}),
-        ...(answer ? { checkpoint: redactDeep(answer) } : {}),
-      };
-      writeFileSync(`${resultFile}.new`, JSON.stringify(kept), { mode: 0o600 });
-      renameSync(`${resultFile}.new`, resultFile);
-    } catch (e) {
-      log(`${run.id}: the answer was not kept on this computer (${(e as Error).message})`);
-    }
-  };
   // Durable before any side effect: a crash from here on replays, never re-executes.
   const saveOutput = async (
     sessionId: string | undefined,
@@ -835,11 +837,19 @@ async function processRun(
     // A chat's answer is kept here too until it is reported: the server may be away just now, and
     // the model is not asked twice for what it has said. Redacted like the copy the server keeps.
     // Any other run waits below until the server has it, which also fences a worker that is late.
-    if (brief) {
-      keepHere(checkpoint);
-      // The answer itself follows at once and says the same. It may even be there first.
-      return void saved.catch(() => {});
-    }
+    if (brief)
+      try {
+        mkdirSync(workRoot, { recursive: true });
+        writeFileSync(
+          resultFile,
+          JSON.stringify({ runId: run.id, checkpoint: redactDeep(checkpoint) }),
+          { mode: 0o600 },
+        );
+      } catch (e) {
+        log(`${run.id}: the answer was not kept on this computer (${(e as Error).message})`);
+      }
+    // The answer itself follows at once and says the same. It may even be there first.
+    if (brief) return void saved.catch(() => {});
     await saved;
     if (lost) throw new ExecutorError('worker_lost', 'lease lost');
   };
@@ -883,25 +893,18 @@ async function processRun(
   const place = run.chatId ? `${run.chatId}-${o.agentId}` : run.id;
   const filesDir = join(workRoot, `${place}-files`);
   const outDir = join(workRoot, `${place}-out`);
-  /** See `keepHere`. */
+  /** An answer that the server does not have yet. */
   const resultFile = join(workRoot, `${place}-result.json`);
-  /** The server may not know yet what the run used by now. */
-  let untold = false;
   try {
     const kept = JSON.parse(readFileSync(resultFile, 'utf8')) as {
       runId: string;
-      usage?: RunUsage;
-      checkpoint?: Omit<RunCheckpoint, 'at'>;
+      checkpoint: Omit<RunCheckpoint, 'at'>;
     };
     // The server was away when it was done, and this worker stopped or died before it was back.
-    if (kept.runId === run.id) {
-      untold = !!kept.usage;
-      spent = spentAtLeast(spent, kept.usage);
-      if (kept.checkpoint?.output && !checkpoint.output) {
-        checkpoint = { ...checkpoint, ...kept.checkpoint };
-        log(`${run.id}: its answer was kept on this computer`);
-      }
-    } else rmSync(resultFile, { force: true });
+    if (kept.runId === run.id && kept.checkpoint.output && !checkpoint.output) {
+      checkpoint = { ...checkpoint, ...kept.checkpoint };
+      log(`${run.id}: its answer was kept on this computer`);
+    } else if (kept.runId !== run.id) rmSync(resultFile, { force: true });
   } catch {
     // None, or one that was cut off as it was written: the model is asked.
     rmSync(resultFile, { force: true });
@@ -951,8 +954,12 @@ async function processRun(
         signal,
         onSession,
         onSpent: (so) => {
-          spent = spentAtLeast(spent, spentTogether(before, so));
-          keepHere();
+          spent = spentAtLeast(spent, spentTogether(before, so))!;
+          try {
+            spentNow.keep(spent);
+          } catch (e) {
+            log(`${run.id}: what it used was not kept here (${(e as Error).message})`);
+          }
         },
         // These can be stopped without losing work: a chat saves its changes, a run in a repository
         // and a plan go on in their session, among their files. The server says which are stopped.
@@ -1486,7 +1493,7 @@ async function processRun(
             ...(fx.workspace ? { workspace: fx.workspace } : {}),
           }),
           ...trace(true),
-          ...(spent ? { usage: spent } : {}),
+          ...used(),
           // Without its session the next message would begin a new one, or tell it things twice.
           ...(brief
             ? { settle: true, checkpoint: redactDeep({ ...checkpoint, output: undefined }) }
@@ -1538,7 +1545,7 @@ async function processRun(
           outcome: 'cancelled',
           message: 'cancelled on request',
           ...trace(false),
-          ...(spent ? { usage: spent } : {}),
+          ...used(),
           ...(run.chatId && checkpoint.workspace ? { checkpoint: redactDeep(checkpoint) } : {}),
         });
         over = true;
@@ -1554,7 +1561,7 @@ async function processRun(
         ...(err.retryAfterSeconds ? { retryAfterSeconds: err.retryAfterSeconds } : {}),
         ...((run.chatId || run.question) && err.model === 'limit' ? { modelLimit: true } : {}),
         ...trace(false),
-        ...(spent ? { usage: spent } : {}),
+        ...used(),
         ...(checkpoint.providerSessionId || checkpoint.workspace
           ? { checkpoint: redactDeep(checkpoint) }
           : {}),
@@ -1580,9 +1587,11 @@ async function processRun(
       await Promise.race([named.end(), long]).finally(() => clearTimeout(limit));
     }
     // Reported, so nobody needs these copies any more; they can be large.
-    if (over)
-      for (const d of [filesDir, outDir, resultFile, `${resultFile}.new`])
-        rmSync(d, { recursive: true, force: true });
+    if (over) {
+      for (const d of [filesDir, outDir, resultFile]) rmSync(d, { recursive: true, force: true });
+      spentNow.told(reported);
+    }
+    spentNow.over();
     void taken?.();
     setup.holding.delete(fresh);
     clearInterval(timer);
