@@ -251,7 +251,8 @@ with a real AI.
   everybody who can read the repository. "Seen by the worker" says "No test was run" for chat answers today.
 - **A review by another AI** is that AI's view and is shown as such. It reads the commit against the base branch as the
   reviewing computer has it, cut at 60,000 characters. On another computer it needs the branch on GitHub. "Fix these"
-  goes to the chat's usual AI. A one-line event still goes to the project's channels, without text.
+  goes to the chat's usual AI. Such a review is the chat's: only its person and the founder read it, and nothing of
+  it goes to the inbox or the project's channels.
 - **The pace** ("used up about 3:10 PM") is an estimate from the readings the server got; for a five-hour limit it is
   gone after 30 minutes without a new one. None for single-model limits. The history begins with this version.
 - **The founder's limit board** counts how often the limited state began, so a window at 98 % counts.
@@ -260,8 +261,8 @@ with a real AI.
 - **The brief at a takeover** is built from records, with no model: plan and commands only where the worker reports
   them. At most 20 commands, 50 files, 30 steps, 6,000 characters.
 - **Owner's rules** hold for chats begun here. They do not reach work in a person's own folder, GitHub itself, chats
-  begun in an AI's own app, or runs assigned directly. An open pull request still receives later pushes: only opening
-  one is held back. Only the first 500 changed files are matched. Without sign-in everybody counts as owner.
+  begun in an AI's own app, or runs assigned directly. With a pull request open, later changes on such a path stay off
+  its branch until the yes, for pull requests Agentycs knows to be open. Only the first 500 changed files are matched. Without sign-in everybody counts as owner.
 - **The week** reads the newest 200 chats of each kind; pull requests from before this version have no opening time.
   There is no weekly mail: the server sends no mail.
 - None of the new screens has a browser test of its own or was seen with a real account. The 14 browser suites, which
@@ -284,7 +285,8 @@ a real AI, a real phone, a real push service, a real Slack, a Mac's menu bar, Wi
 - **A let-in teammate who may write directs the owner's AI, on the owner's computer, in the owner's mode and on the
   owner's plan.** Their text is marked as a teammate's, the owner's memory and instructions are left out for that
   answer, and an AI's own program still has its own app's memory of the owner. They see that chat's reviews, pull
-  request state, overlap titles and thinking. No files, and not while an answer is under way. Only with sign-in.
+  request state, overlap titles and thinking. No files, not while an answer is under way, and 30 messages a day. Only
+  with sign-in.
 - **Sent later**: to the minute; a repeating one that is more than an hour late is left out; no files; it stops after
   3 failures in a row. "When a limit is about to reset unused" is not built.
 - **Several AIs at once**: no files; the model and mode are the first AI's; a takeover at a limit can put two chats of
@@ -303,3 +305,11 @@ a real AI, a real phone, a real push service, a real Slack, a Mac's menu bar, Wi
   no code. Off macOS there is no dictation and no "Update". The release builds add unsigned Linux and Windows files to
   the draft: take the Windows one out before publishing until somebody tried it.
 - None of these screens has a browser test of its own.
+
+### Reviewed for security on 2027-01-01, by reading
+
+One pass over the code of 1.32.0 and 1.33.0 by a second AI, reading only. It found that a review by another AI could
+be read by teammates through the older review routes (on `main` for some hours on 2027-01-01, with stand-in data only),
+that the owner's yes could be gone around with a pull request already open, and four smaller things. All have
+regression tests now. That is one reading, not proof: nothing was attacked while running, and a chat's title still
+reaches teammates as the name of its task, as before.
