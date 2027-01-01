@@ -14,6 +14,7 @@ import { cx } from '@/lib/format';
 import { mentionAt, withFile } from '@/lib/mentions';
 import { leaves } from '@/lib/motion';
 import { Grow, Pop } from './pop';
+import { type Later, SendLater } from './send-later';
 import { useNews } from './use-motion';
 import { useIdentity } from '@/lib/identity';
 
@@ -30,6 +31,7 @@ export function Composer({
   names,
   filesOf,
   onEmptyUp,
+  onLater,
   note,
   children,
 }: {
@@ -55,6 +57,8 @@ export function Composer({
   filesOf?: string | undefined;
   /** The arrow up in an empty box: what to have there. */
   onEmptyUp?: () => string | undefined;
+  /** Send what is written at another time: offered beside "Send" while there is text and no file. */
+  onLater?: ((text: string, when: Later) => Promise<void>) | undefined;
   note?: React.ReactNode;
   children?: React.ReactNode;
 }) {
@@ -282,6 +286,22 @@ export function Composer({
           <AddFiles to={attached} disabled={!me} />
           <div className="flex min-w-0 flex-1 items-center gap-1">{children}</div>
           <DictateButton of={speech} disabled={!me} />
+          {onLater && !!text.trim() && !attached.files.length && !speaks && (
+            <SendLater
+              disabled={busy || !!disabled}
+              onSchedule={async (when) => {
+                setError(null);
+                try {
+                  await onLater(text.trim(), when);
+                  draft.empty();
+                  draft.forget();
+                } catch (e) {
+                  setError((e as Error).message);
+                  throw e;
+                }
+              }}
+            />
+          )}
           {onStop && some && (
             <button
               type="button"

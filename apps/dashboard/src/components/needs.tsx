@@ -8,10 +8,12 @@ import { stateLine } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
 import { WHY, needsOf, prNeeds, wanted } from '@/lib/needs';
+import { stoppedOf } from '@/lib/schedules';
 import { NotifyMe, useAttention } from './attention';
 import { NeedRow } from './need-row';
 import { OwnerLooks, useOwnerLooks } from './owner-looks';
 import { OverlapChoices } from './overlap-ask';
+import { StoppedSchedules, useSchedules } from './scheduled';
 import { ActionButton } from './ui';
 
 /** More than these are behind a button. */
@@ -32,10 +34,12 @@ export function NeedsYou({ alone }: { alone: boolean }) {
   );
   const given = handovers.data ?? [];
   const looks = useOwnerLooks();
+  const schedules = useSchedules();
+  const stopped = stoppedOf(schedules.data).length;
   const [all, setAll] = useState(false);
   // One's own chats below stay on the screen.
   const shown = all ? needs : needs.slice(0, Math.max(1, FEW - given.length));
-  if (!needs.length && !given.length && !looks.data?.length) return null;
+  if (!needs.length && !given.length && !looks.data?.length && !stopped) return null;
   return (
     <section aria-label="Needs you" className={alone ? 'pt-5' : 'pt-2'}>
       {alone && (
@@ -46,6 +50,7 @@ export function NeedsYou({ alone }: { alone: boolean }) {
       )}
       <ul>
         <OwnerLooks looks={looks} />
+        <StoppedSchedules schedules={schedules} />
         {given.map((h) => (
           <NeedRow
             key={h.id}

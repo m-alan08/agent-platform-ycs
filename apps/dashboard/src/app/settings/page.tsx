@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 import { AiLookRows } from '@/components/ai-look-rows';
 import { NoticesRow } from '@/components/attention';
 import { Confirm } from '@/components/chat-title';
+import { ScheduledRows, useSchedules } from '@/components/scheduled';
 import { Alert, MemoryList, OwnInstructions, usePersonMemory } from '@/components/knowledge';
 import {
   ActionButton,
@@ -496,6 +497,19 @@ function FilesRow() {
   );
 }
 
+/** What is sent later. Not there while nothing is scheduled. */
+function Scheduled() {
+  const { data } = useSchedules();
+  if (!data?.length) return null;
+  return (
+    <Section title="Scheduled" count={data.length}>
+      <List>
+        <ScheduledRows />
+      </List>
+    </Section>
+  );
+}
+
 export default function SettingsPage() {
   const { developers, me, setMe, reloadDevelopers, auth, session } = useIdentity();
   const conn = useStoredConnection();
@@ -613,6 +627,8 @@ export default function SettingsPage() {
             </List>
           </Section>
         )}
+
+        <Scheduled />
 
         <Section title="Look of your AIs">
           <List>

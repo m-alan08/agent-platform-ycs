@@ -73,6 +73,13 @@ export const Chat = z.object({
   modes: z.record(z.string(), ModeId).optional(),
   /** (1.19.0) It began in the AI's own app, and what is written there comes here. */
   from: ChatFrom.optional(),
+  /**
+   * The same first message went to several of its person's AIs, each in a chat of its own: the id of
+   * the first of those chats, in all of them. See `ChatDetail.set`.
+   */
+  setId: ChatId.optional(),
+  /** Of a set: its person kept this one (true), or another one of the set (false). */
+  kept: z.boolean().optional(),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 });
@@ -278,6 +285,11 @@ export const ChatEntry = z.discriminatedUnion('type', [
     brief: z.boolean().optional(),
     /** The AI that a limit took this chat from has room again, and answers the next message. */
     back: z.boolean().optional(),
+    /**
+     * The first one was nearly used up when the message came, so the other one answers it. Nothing
+     * was cut off. `limit` is false; in a new chat the first one never answered here.
+     */
+    nearly: z.boolean().optional(),
     /** What the next one was told, when the work was passed on. */
     summary: z.string().nullable(),
     /** (1.13.0) The unfinished changes of the first one, which the next one goes on from. */
@@ -399,6 +411,20 @@ export const NextMessage = z.object({
 });
 export type NextMessage = z.infer<typeof NextMessage>;
 
+/** One chat of a set: the same first message, answered by another of the person's AIs. */
+export const ChatSetMember = z.object({
+  chatId: ChatId,
+  /** The AI that was asked in it. */
+  agentName: z.string(),
+  provider: AgentProvider.optional(),
+  state: ChatState,
+  kept: z.boolean().optional(),
+});
+export type ChatSetMember = z.infer<typeof ChatSetMember>;
+
+/** So many AIs at most answer the same first message. */
+export const MAX_SET = 3;
+
 export const ChatDetail = z.object({
   chat: ChatListItem,
   entries: z.array(ChatEntry),
@@ -415,6 +441,8 @@ export const ChatDetail = z.object({
   next: NextMessage.optional(),
   /** Its changes as another AI of its person read them, oldest first. Absent when nobody asked. */
   reviews: z.array(ChatReview).optional(),
+  /** The chats that the same first message went to, this one too, in the order they were asked. */
+  set: z.array(ChatSetMember).optional(),
 });
 export type ChatDetail = z.infer<typeof ChatDetail>;
 
@@ -511,7 +539,33 @@ export const StartChatRequest = SendFields.extend({
   repository: z.string().min(1).max(120).optional(),
   /** (1.19.0) One of the modes of `agentId`. */
   mode: ModeId.optional(),
-}).refine(saysSomething, EMPTY);
+  /**
+   * More of the person's own AIs that answer the same message, each in a chat of its own with its
+   * own branch: a set. Needs `agentId` and `repository`, and no files. Each uses its own plan.
+   */
+  alsoAgentIds: z
+    .array(AgentId)
+    .min(1)
+    .max(MAX_SET - 1)
+    .optional(),
+})
+  .refine(saysSomething, EMPTY)
+  .refine((m) => !m.alsoAgentIds || (!!m.agentId && !!m.repository && !m.fileIds?.length), {
+    path: ['alsoAgentIds'],
+    message: 'several AIs need agentId and a repository, and no files',
+  })
+  .refine(
+    (m) =>
+      !m.alsoAgentIds || new Set([m.agentId, ...m.alsoAgentIds]).size === m.alsoAgentIds.length + 1,
+    {
+      path: ['alsoAgentIds'],
+      message: 'name each AI once',
+    },
+  );
+
+/** Its person keeps this chat of a set. The others stay readable, and so do their branches. */
+export const KeepChatRequest = z.object({ as: ActorRef });
+export type KeepChatRequest = z.input<typeof KeepChatRequest>;
 export type StartChatRequest = z.input<typeof StartChatRequest>;
 
 /** (1.17.0) Its owner has seen what is in it now. */
