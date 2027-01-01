@@ -25,7 +25,7 @@ As of 2027-01-01. Check `git log` and the open pull requests before relying on i
 ## Not proven yet
 - Two people on two computers.
 - Agents finishing whole objectives with real models after the changes of 2026-12-31; `pnpm eval` uses stand-ins.
-- The usage ring with real accounts: ChatGPT's and Gemini's limits of single models, and Grok's wording, were read from documentation and made-up samples only.
+- The usage ring with real accounts: read on a Mac on 2027-01-01 from the real programs of Claude, ChatGPT (Codex), Gemini and Grok (free plan). Still from documentation and made-up samples only: ChatGPT's and Gemini's limits of single models, Grok's paid plans, and what Claude says about the five hours once they have reset. Not seen in a browser since the changes of 2027-01-01.
 - Cursor with a real account.
 - Connecting the ChatGPT, claude.ai and Grok web apps to our server.
 - Full list: `docs/limitations.md`.

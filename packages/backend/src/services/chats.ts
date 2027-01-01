@@ -103,7 +103,7 @@ import {
 import { MERGED, type Meeting, meetingsOf, noteWork } from './overlaps';
 import { aiOfPlace, isShown } from './channel-ais';
 import { answerPause, isPaused, letGo, pauseOf, pauseOver, reportWork, runEnded } from './pauses';
-import { branchOfVersion } from './pushes';
+import { branchOfVersion, handedBase } from './pushes';
 import {
   type Question,
   askedAt,
@@ -1562,8 +1562,19 @@ function toldTo(ctx: Ctx, c: Chat, agentId: string, handoff?: Handoff, without?:
 }
 
 /** Ask an AI for the next answer in the newest version of a chat. */
-function requestAnswer(ctx: Ctx, c: Chat, agentId: string, key: string, handoff?: Handoff): Run {
-  const { told, baseRef, instructions, followUp, own } = toldTo(ctx, c, agentId, handoff);
+function requestAnswer(
+  ctx: Ctx,
+  c: Chat,
+  agentId: string,
+  key: string,
+  handoff?: Handoff,
+  /** The branch a new chat begins on: a teammate's, handed over. */
+  begins?: string,
+): Run {
+  const to = toldTo(ctx, c, agentId, handoff);
+  const { told, instructions, followUp, own } = to;
+  // Until it has changes of its own, a chat that took a teammate's work begins on theirs.
+  const baseRef = to.baseRef ?? begins ?? handedBase(ctx, c.id)?.local;
   const run = createRun(
     ctx,
     {
@@ -1815,7 +1826,7 @@ export function titleFrom(text: string): string {
   return `${cut.slice(0, cut.lastIndexOf(' ') > 20 ? cut.lastIndexOf(' ') : undefined)}…`;
 }
 
-export function startChat(ctx: Ctx, input: unknown): ChatDetail {
+export function startChat(ctx: Ctx, input: unknown, begins?: string): ChatDetail {
   const req = StartChatRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
@@ -1865,6 +1876,8 @@ export function startChat(ctx: Ctx, input: unknown): ChatDetail {
       c,
       ai.id,
       ASKED + addMessage(ctx, c, { text: req.text, parentId: null }, files),
+      undefined,
+      begins,
     );
     // Whoever works on the same thing hears of it now, not when a computer takes the work.
     noteWork(ctx, c, [], person(ctx));

@@ -34,5 +34,7 @@ Update a line when it changes. Do not add duplicates.
 - A failed run is tried again unless its kind says otherwise (`forbidden`, `timeout`, `budget_exceeded`): a test that wants a failed chat must use one of those.
 - A stand-in AI that an earlier check left at its limit takes no more work: a later check waits for nothing.
 - No lint rule checks the order of React hooks here. A hook after an early `return` crashed the Team page; only the browser suite saw it (2027-01-01).
+- **An AI in a chat may not run git.** A handover that told the taker's AI to `git fetch` the branch passed with stand-ins and failed with real Claude: it said it was not allowed, and went on without the changes. What must be in the working copy, the worker puts there (2027-01-01).
+- **A made-up sample of a program's words is no test of reading them.** Gemini's five hours were never shown: its program writes "Five Hour Limit Remaining: 100% (resets 2027-01-01 08:49 EST)", and the reader knew only "5-hour" and "UTC" from a sample we wrote ourselves. Read the real program once and keep its words in the test (2027-01-01).
 
 More in the "Pitfalls" sections of `master-plans/`.
