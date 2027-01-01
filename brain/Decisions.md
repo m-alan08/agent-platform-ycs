@@ -2,6 +2,10 @@
 
 Newest first. Date, choice, reason. By the founder unless it says otherwise. A changed decision replaces its old line and says what it was before.
 
+- 2027-01-01: **Build all 22 of [[Feature-research]].** What spends a plan by itself is off until its person switches it on ("Keep this pull request green"), and capped.
+- 2027-01-01 (by Claude, while building; the founder may change it): **The server never merges or approves a pull request**, also when it follows one.
+- 2027-01-01 (by Claude, while building; the founder may change it): **Owner's rules hold back opening a pull request**, not pushes: a change on an owner's path waits for the owner's yes to that commit.
+- 2027-01-01 (by Claude, while building; the founder may change it): **The founder's pages name no ranking of people**: the week is by repository, the limit board by person only to say which plan ran out.
 - 2027-01-01: **Work on an objective waits for the reset at that same limit**, instead of using up its person's plan unseen, and a limit counts only in the projects that it was reported for (Claude). A window that has reset stays on show and decides nothing. Tested with simulated AIs. See `docs/autonomy.md`.
 - 2027-01-01: **"Needs you" is the top of the sidebar**: what teammates' AIs ask, work a teammate hands over, and one's own chats that wait (its AI asks, it stopped for an overlap, it cannot start, it failed, a teammate's AI wrote, an answer came while looking elsewhere). A question with a few buttons and an overlap are answered on the row. At most four rows; the rest behind a button. "Answer came" is kept in the browser only.
 - 2027-01-01: **An AI asks only when its own app would ask.** It starts in the mode its own app would. Where that asks nobody, its person says yes once per AI on their computer. Never with a teammate's AI's words in the chat, never because a repository's settings say so.

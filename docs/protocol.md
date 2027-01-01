@@ -147,7 +147,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
-### 1.33.0 (server and worker behaviour; no schema change: limits of a plan in objectives, and by project)
+### 1.34.0 (server and worker behaviour; no schema change: limits of a plan in objectives, and by project)
 
 - **An objective stops at the limit of a plan**, instead of using it up until the provider refuses. Once an agent is
   `limited` (98 % of its 5-hour window, a week that is used up, or a refusal), the answer to the next heartbeat of its
@@ -165,7 +165,8 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 - **A report of a limit counts only in the projects that its credential covers**, for everything that the server does
   about it. In another project it neither stops nor holds up, shortens or lengthens the work of an objective, and it
   changes nothing about who gets a task or a chat, which AI answers there or to a teammate, or what an agent is warned
-  of. Up to 1.32.0 it decided those too. `AgentUsage`, as `GET /agents/:id/usage`, `/team` and the list of a person's AIs
+  of. Nor does it change when a waiting chat goes on and with which AI (`status.continues`), or which AIs can read a
+  chat's changes. Up to 1.33.0 it decided those too. `AgentUsage`, as `GET /agents/:id/usage`, `/team` and the list of a person's AIs
   show it, still has all reports together, so it can say `limited` while the agent goes on in a project where nobody
   reported that. An agent with one credential for each project reports in each; the AIs of the Mac app have one for
   all. What was reported before the update is shown, and counts in a project once it is reported again.
@@ -173,7 +174,7 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   (`POST /agents/:id/usage`), as far as the provider's program tells it on the way. A server from before this does
   not stop the run for it. Codex is asked outside the folder that the run works in.
 
-### 1.32.0 (additive: `POST /runs/:id/spent`, `leaseToken` on `POST /messages`; stricter at a run's limits and after a pause)
+### 1.33.0 (additive: `POST /runs/:id/spent`, `leaseToken` on `POST /messages`; stricter at a run's limits and after a pause)
 
 - **`POST /messages` takes `leaseToken`**, with `taskId`. A message cannot be taken back, so it is refused (409,
   `lease_lost`) as soon as the run was asked to stop: its person could read "Run completed" about a run that they had
@@ -193,9 +194,9 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
   counts for nothing. When a person had cancelled it, or its task or objective has ended, it is `cancelled` as before.
   - A worker sends the `usage` of an answer with its next `POST /runs/:id/heartbeat`, before it commits, tests, changes
     the task, submits a verdict or writes to anybody. A run whose answer went over the budget says nowhere that it is
-    done. Workers up to 1.31.0 sent the `usage` only with the end, when its person had been told already.
+    done. Workers up to 1.32.0 sent the `usage` only with the end, when its person had been told already.
   - That `usage` is of the whole run: what earlier attempts used, as `run.usage` of the claim says, and the answers of
-    this one. A failed attempt says it too. Workers up to 1.31.0 told of their own attempt, and the most that one had
+    this one. A failed attempt says it too. Workers up to 1.32.0 told of their own attempt, and the most that one had
     used counted.
   - An answer that ended in an error, or that was of no use, counts as well when the provider's program said what it
     used. A worker keeps that on its computer from the moment it is said, until the server has it.
@@ -209,8 +210,39 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
     server the worker says it once it has the run again, before the AI is asked anything else.
 - **`GET /workers`** leaves out `lastError` for a credential that is limited to some projects, also for the AI's own
   person: it does not say which project it is from.
-- **Workers up to 1.31.0** go on as before until a run of the task is stopped or paused. After that the server refuses
+- **Workers up to 1.32.0** go on as before until a run of the task is stopped or paused. After that the server refuses
   what they send without a lease, and their next run of that task fails: restart them.
+
+### 1.32.0 (additive: what a pull request needs, a second AI's review, limits over time, the owner's rules)
+
+Eleven of the features in `brain/Feature-research.md`. Everything is optional or new; an older server answers 404 for
+the new routes and the dashboard then shows none of it.
+
+- **A pull request is followed.** `ChatPullRequest.checks { state: passing|failing|running, failing: string[] }`,
+  `.comments`, `.conflicts`; `ChatListItem.pullRequest`, only when something is wrong; `Chat.keepGreen` and
+  `UpdateChatRequest.keepGreen` (off unless set); `POST /chats/:chatId/pull-request/fix` (`FixPullRequestRequest`) sends
+  the chat's AI what is wrong, quoted as information. With `keepGreen` the server sends it itself, at most
+  `KEEP_GREEN_TRIES` (2) times per pull request. The server never merges or approves. The description of a pull request
+  the server opens now says what was asked, what the worker saw, and what only the AI says.
+- **Another AI of the person reads the changes.** `ChatReview`, `ChatReviewer`, `ChatReviewers`,
+  `StartChatReviewRequest`, `ChatReviewActionRequest`; `ChatDetail.reviews`; `GET /chats/:chatId/reviewers?as=`,
+  `POST /chats/:chatId/reviews`, `POST /chats/:chatId/reviews/:reviewId/fix` and `/stop`. It is an ordinary review run
+  without `chatId`: the chat's turns and its AI are untouched.
+- **Limits over time.** `UsagePace { kind, span?, usedUpAt }` and `ChatAi.pace`; `GET /team/limits` for an owner only
+  (`LimitBoard`, `LimitBoardAi`, `LIMIT_BOARD_DAYS` = 7).
+- **Waiting for a reset, and the brief at a takeover.** `ChatStatus.continues { agentId, agentName, at, tries }` and
+  `ChatStatus.gaveUp`; `MAX_CONTINUES` = 3; a `switch` entry may carry `brief` and `back`; `ChatBrief` and
+  `GET /chats/:chatId/briefs/:runId`, for the chat's person and the founder.
+- **Handovers.** `HandOverChatRequest.said?` and `.tried?` (`MAX_HANDOVER_SAID` 6,000, `MAX_HANDOVER_TRIED` 2,000);
+  `GET /chats/:chatId/hand-over?as=` answers a `HandoverPreview`; `GET /chats/:chatId/handovers?as=`;
+  `POST /handovers/:handoverId/take-back`; `ChatHandover.state` may be `withdrawn`, with `decidedAt`;
+  `ChatListItem.waitsFor { name, why: handover|question }`, only for the chat's own person.
+- **For the owner** (`owner.ts`): `GET /team/week` (`TeamWeek`, by repository, no ranking of people);
+  `GET`/`PUT /projects/:project/rules` (`ProjectRules`: makers not allowed there, paths that wait for the owner);
+  `ChatDetail.ownerLook`; `GET /owner/looks`; `POST /chats/:chatId/owner-look`. A chat whose changes touch such a path
+  gets 409 for "Create PR" until an owner said yes to that commit.
+- GitHub App: new apps ask for `checks: read`. An existing app must add "Checks: Read-only"; without it the checks are
+  absent, comments and conflicts are still read.
 
 ### 1.31.0 (additive: when a chat tries again)
 
@@ -591,7 +623,7 @@ Additive in 1.26.0, for work that agents do by themselves (see `docs/evals/READM
   lines are now indented, entries of AIs are marked, and the AI is told how to tell them apart.
 - **A usage report on a shared server moves tasks only where its caller has access.** A credential for one
   project used to move and warn about the agent's tasks in its person's other projects too. The limit still
-  counts for the agent everywhere (up to 1.32.0); a report from the other project, or by the person, moves the rest.
+  counts for the agent everywhere (up to 1.33.0); a report from the other project, or by the person, moves the rest.
 - **A worker that asks for work, or finds none,** only moves chats, takes chats and gets pushes of projects that
   its credential covers.
 - **The key of a run request belongs to whoever sends it.** `CreateRunRequest.idempotencyKey` used to share one

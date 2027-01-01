@@ -219,8 +219,9 @@ between them in `runtime/acp-kinds.ts`).
 - `node_modules/.bin/tsx scripts/live-modes.ts claude,chatgpt,gemini,grok [mode]` tries whether each real AI asks in
   a chat exactly when its own app would, in every mode, in throwaway folders. It needs `ycs add <ai>`, and
   `ycs runtime own --executor <ai> --allow setup` and `--allow unasked` from its person. At most 9 short answers each.
-  `seen` in place of `ok` or `FAIL`: there the model or the maker's reviewer decides. So far tried with stand-ins for the
-  four, and with the real Claude Code 2.1.358 before a stand-in for its model (2027-01-01), not with real accounts.
+  `seen` in place of `ok` or `FAIL`: there the model or the maker's reviewer decides. With real accounts on a Mac on
+  2027-01-01 Claude and ChatGPT asked as their own apps do in every mode. Gemini did too, except that "Default" changes
+  files in the chat's folder unasked (`FAIL`, see [limitations](limitations.md)). Grok was not tried: its plan was used up.
 
 **Cursor** (tried with 2026.12.23-045d656, in the lock) differs:
 

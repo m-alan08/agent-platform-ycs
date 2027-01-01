@@ -42,9 +42,11 @@ import { getAutonomyPolicy } from './autonomy';
 import { hasFiles, lacks } from './files';
 import { workOn } from './freshness';
 import { objectiveTaskOf } from './objectives';
+import { recordReadings } from './pace';
 import { onlyAsked } from './ownership';
 import { handoffBody, insertHandoff } from './reviews';
 import { presence } from './presence';
+import { makerAllowed } from './rules';
 import {
   MANAGED_RUNS,
   answering,
@@ -462,6 +464,16 @@ function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Re
     );
     if (s) ctx.emit('session.updated', s.project_id, s.id);
   }
+  // What was read just now, not what is kept from before. A number without a window is one too.
+  recordReadings(
+    ctx,
+    agentId,
+    req.windows?.length || req.usedPercent === undefined
+      ? (req.windows ?? [])
+      : [{ kind: 'other', usedPercent: req.usedPercent, resetsAt: usage.resetsAt }],
+    ctx.now(),
+    usage.state === 'limited' && before?.state !== 'limited',
+  );
   return usage;
 }
 
@@ -675,6 +687,7 @@ function findReceiver(ctx: Ctx, from: Agent, task: Task, p: Principal | undefine
         if (!own || workers.includes(own.reviewer.id)) return [];
       }
       if (usageIn(ctx, agent.id, projectId)?.state === 'limited') return [];
+      if (!makerAllowed(ctx, projectId, agent)) return []; // the owner's rules of this project
       if (chat && (isOut(ctx, agent.id) || triedInVain(ctx, task.id, agent.id))) return [];
       if (p && !hasCredential(ctx, agent.id, projectId)) return [];
       const sessions = listSessions(ctx, { agentId: agent.id, projectId });

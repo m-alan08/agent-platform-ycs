@@ -471,6 +471,90 @@ describe('a limit that only the other project reported, for', () => {
     expect(await w.assignee(c.taskId)).toBe(t.ref.id);
   });
 
+  it('the AI that a chat comes back to', async () => {
+    const w = await world();
+    const c = await chat(w, 'lab');
+    const t = await third(w);
+    const ends = async (who: typeof w.lab, how: object) => {
+      const { run } = (
+        await who.call<{ run: Run }>('POST', '/runs/claim', {
+          ...{ as: who.ref, workerId: 'w1', leaseSeconds: 60 },
+        })
+      ).data;
+      expect(run.chatId).toBe(c.id);
+      const done = await who.call<Run>('POST', `/runs/${run.id}/complete`, {
+        ...{ as: who.ref, leaseToken: run.lease!.token, ...how },
+      });
+      expect(done.status).toBe(200);
+    };
+    // The limit takes it from the first one here, and the other one answers.
+    await ends(w.lab, { outcome: 'failed', errorKind: 'usage_limit', message: 'limit reached' });
+    await ends(t.lab, {
+      outcome: 'succeeded',
+      result: { output: { acknowledged: true, outcome: 'completed', summary: 'a', reply: 'a' } },
+    });
+    expect(await w.assignee(c.taskId)).toBe(t.ref.id);
+    // It has room here again, and then none in the other project.
+    await w.report(w.lab, { ...room, allowed: true });
+    await w.report(w.core, limited);
+    const text = 'And now?';
+    await w.alan.call('POST', `/chats/${c.id}/messages`, { as: w.alan.ref, text });
+    expect(await w.assignee(c.taskId)).toBe(w.core.ref.id);
+  });
+
+  it('when a chat that waits goes on, and with whom', async () => {
+    const w = await world();
+    const c = await chat(w, 'lab');
+    w.db.run(
+      `UPDATE runs SET status = 'paused', doc = json_set(doc, '$.status', 'paused',
+         '$.pause', json('{"kind":"usage_limit","reason":"limit"}')) WHERE task_id = ?`,
+      c.taskId,
+    );
+    const goesOn = async () =>
+      (
+        await w.alan.call<{
+          chat: { status: { continues?: { agentId: string; at: string | null } } };
+        }>('GET', `/chats/${c.id}`)
+      ).data.chat.status.continues;
+    await w.report(w.core, limited);
+    expect(await goesOn()).toMatchObject({ agentId: w.core.ref.id, at: null });
+    await w.report(w.lab, limited);
+    expect(await goesOn()).toMatchObject({ agentId: w.core.ref.id, at: limited.resetsAt });
+    // One with room here takes it: that is no wait, whatever is known of it elsewhere.
+    const t = await third(w);
+    await of({ ref: t.ref, call: t.core.call })({ ...limited, resetsAt: inHours(1) });
+    expect(await goesOn()).toBeUndefined();
+  });
+
+  it('the AIs that can read the changes of a chat', async () => {
+    const w = await world();
+    const { id } = w.db.get<{ id: string }>("SELECT id FROM projects WHERE slug = 'lab'")!;
+    addRepository(s.app.ctx, id, { name: 'web', defaultBranch: 'main' });
+    const made = await w.alan.call<{ chat: { id: string; taskId: string } }>('POST', '/chats', {
+      ...{ as: w.alan.ref, project: 'lab', repository: 'web', text: 'Work' },
+    });
+    const c = made.data.chat;
+    const changes = { branch: 'b', commit: 'a'.repeat(40), baseCommit: 'b'.repeat(40) };
+    w.db.run(
+      `UPDATE runs SET status = 'succeeded', doc = json_set(doc, '$.status', 'succeeded',
+         '$.result', json(?)) WHERE task_id = ?`,
+      JSON.stringify({ workspace: changes }),
+      c.taskId,
+    );
+    const t = await third(w);
+    const reader = async () =>
+      (
+        await w.alan.call<{ ais: Array<{ id: string; limited: boolean }> }>(
+          'GET',
+          `/chats/${c.id}/reviewers?as=human:${w.alan.ref.id}`,
+        )
+      ).data.ais.find((a) => a.id === t.ref.id);
+    await of({ ref: t.ref, call: t.core.call })(limited);
+    expect(await reader()).toMatchObject({ limited: false });
+    await of({ ref: t.ref, call: t.lab.call })(limited);
+    expect(await reader()).toMatchObject({ limited: true });
+  });
+
   it('the warning before the limit, and the move at it', async () => {
     const w = await world();
     await w.report(w.core, { usedPercent: 85 });

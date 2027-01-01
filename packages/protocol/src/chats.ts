@@ -17,15 +17,22 @@ import {
   idOf,
 } from './common';
 import { ChatPause } from './clash';
-import { AgentProvider, ConnectedApp, ConnectionState } from './entities';
+import {
+  AgentProvider,
+  ConnectedApp,
+  ConnectionState,
+  ReviewFinding,
+  ReviewVerdict,
+} from './entities';
 import { ChatFile, FileId, MAX_CHAT_TEXT, MAX_FILES_PER_MESSAGE } from './files';
 import { Remembered } from './person';
 import { AgentQuestion, QuestionId } from './questions';
 import { ChatFrom, FollowedApp } from './followed';
 import { AgentMode, ModeId } from './mirror';
+import { OwnerLook } from './owner';
 import { AiModel, EffortLevel, ModelId } from './models';
 import { PushProblem } from './runtime';
-import { AgentUsage } from './team';
+import { AgentUsage, UsagePace } from './team';
 
 export const ChatId = idOf('chat');
 /** (1.15.0) May be empty in a message that has files. */
@@ -54,6 +61,12 @@ export const Chat = z.object({
   agentId: AgentId.optional(),
   /** (1.15.0) Its owner keeps it at the top. */
   pinned: z.boolean().optional(),
+  /**
+   * "Keep this pull request green": while it is set, the server itself asks the chat's AI to fix
+   * failing checks, review comments and conflicts of the chat's pull request, at most
+   * `KEEP_GREEN_TRIES` times for one pull request. Absent: only when its owner clicks "Fix".
+   */
+  keepGreen: z.boolean().optional(),
   /** (1.14.0) The chosen model of each AI, by the AI's id. */
   picks: z.record(z.string(), ModelPick).optional(),
   /** (1.19.0) The chosen mode of each AI, by the AI's id. */
@@ -100,8 +113,50 @@ export const ChatStatus = z.object({
   paused: z.boolean().optional(),
   /** (1.19.0) It answers in its own app, where it was asked. Only there can it be stopped. */
   elsewhere: z.boolean().optional(),
+  /**
+   * While `limited`, and every AI of the person that could answer is at its limit: the one that is
+   * back first, and when. `at` is null when no reset is known: nothing is guessed. `tries`: how often
+   * the answer to this message went on by itself after such a wait, of `MAX_CONTINUES`.
+   */
+  continues: z
+    .object({
+      agentId: AgentId,
+      agentName: z.string(),
+      at: Timestamp.nullable(),
+      tries: z.number().int().min(0),
+    })
+    .optional(),
+  /** While `stopped`: it went on by itself `MAX_CONTINUES` times and reached a limit again. */
+  gaveUp: z.boolean().optional(),
 });
+/** How often the answer to one message goes on by itself after all AIs were at their limits. */
+export const MAX_CONTINUES = 3;
 export type ChatStatus = z.infer<typeof ChatStatus>;
+
+/** (1.16.0) The pull request of a chat, as GitHub last said. */
+export const ChatPullRequest = z.object({
+  number: z.number().int(),
+  url: z.string(),
+  state: z.enum(['open', 'merged', 'closed']),
+  /** (1.23.0) Lines, as GitHub counts them. */
+  additions: z.number().int().optional(),
+  deletions: z.number().int().optional(),
+  /**
+   * The checks of its newest commit, as GitHub reports them. Absent: it has none, or the GitHub App
+   * may not read checks. `failing`: the names of those that failed, the first few.
+   */
+  checks: z
+    .object({
+      state: z.enum(['passing', 'failing', 'running']),
+      failing: z.array(z.string().max(200)).max(20),
+    })
+    .optional(),
+  /** Review comments that nobody of the chat has answered. Absent: none, or not known. */
+  comments: z.number().int().min(0).optional(),
+  /** It cannot be merged into its base as it is. */
+  conflicts: z.boolean().optional(),
+});
+export type ChatPullRequest = z.infer<typeof ChatPullRequest>;
 
 export const ChatListItem = Chat.extend({
   ownerName: z.string(),
@@ -113,6 +168,16 @@ export const ChatListItem = Chat.extend({
    * so a list may put it away. Absent while the pull request is open, or there is newer work.
    */
   landed: z.enum(['merged', 'closed']).optional(),
+  /**
+   * It waits for another person: they have not decided on its handover, or on what its AI asked
+   * theirs. The one it has waited for longest. Only for its owner.
+   */
+  waitsFor: z.object({ name: z.string(), why: z.enum(['handover', 'question']) }).optional(),
+  /**
+   * Its newest changes are in a pull request that is open and needs something: checks fail, a review
+   * comment has no answer, or it conflicts with the base. Absent when nothing is known to be wrong.
+   */
+  pullRequest: ChatPullRequest.optional(),
 });
 export type ChatListItem = z.infer<typeof ChatListItem>;
 
@@ -209,6 +274,10 @@ export const ChatEntry = z.discriminatedUnion('type', [
     unavailable: z.boolean().optional(),
     /** (1.17.0) Files of the first one that could not come along. */
     leftBehind: z.array(z.string()).optional(),
+    /** What the next one was given is kept: see `ChatBrief`. */
+    brief: z.boolean().optional(),
+    /** The AI that a limit took this chat from has room again, and answers the next message. */
+    back: z.boolean().optional(),
     /** What the next one was told, when the work was passed on. */
     summary: z.string().nullable(),
     /** (1.13.0) The unfinished changes of the first one, which the next one goes on from. */
@@ -248,17 +317,6 @@ export const ChatEntry = z.discriminatedUnion('type', [
 ]);
 export type ChatEntry = z.infer<typeof ChatEntry>;
 
-/** (1.16.0) The pull request of a chat, as GitHub last said. */
-export const ChatPullRequest = z.object({
-  number: z.number().int(),
-  url: z.string(),
-  state: z.enum(['open', 'merged', 'closed']),
-  /** (1.23.0) Lines, as GitHub counts them. */
-  additions: z.number().int().optional(),
-  deletions: z.number().int().optional(),
-});
-export type ChatPullRequest = z.infer<typeof ChatPullRequest>;
-
 /** (1.16.0) The changes of the shown version on GitHub. */
 export const ChatBranch = z.object({
   name: z.string(),
@@ -270,6 +328,67 @@ export const ChatBranch = z.object({
   canOpen: z.boolean(),
 });
 export type ChatBranch = z.infer<typeof ChatBranch>;
+
+/**
+ * A chat's changes, read by another AI of the same person before a pull request. Its person asked
+ * for it. `summary` and `findings` are what that AI says: claims, which nobody has checked.
+ */
+export const ChatReview = z.object({
+  id: idOf('review'),
+  /** The answer whose changes it read. It stands below that one. */
+  after: idOf('run'),
+  reviewerName: z.string(),
+  provider: AgentProvider,
+  /** The AI that wrote the changes. */
+  writerName: z.string(),
+  /** `waiting`: nothing reads yet. `limited`: its AI reached its limit, and goes on after `until`. */
+  state: z.enum(['waiting', 'reading', 'done', 'failed', 'stopped', 'limited']),
+  /** Its computer is off, so nothing happens until it is on. */
+  offline: z.boolean().optional(),
+  until: Timestamp.nullable().optional(),
+  /** Why it failed, as the worker found it. */
+  reason: z.string().optional(),
+  verdict: ReviewVerdict.optional(),
+  summary: z.string().optional(),
+  findings: z.array(ReviewFinding).optional(),
+  /** The changes are newer than what it read. */
+  outdated: z.boolean().optional(),
+  /** Its findings were sent to the chat's AI. */
+  sent: z.boolean().optional(),
+  at: Timestamp,
+});
+export type ChatReview = z.infer<typeof ChatReview>;
+
+/** One of the person's own AIs that could read the changes of a chat. */
+export const ChatReviewer = z.object({
+  id: AgentId,
+  name: z.string(),
+  provider: AgentProvider,
+  /** Made by another company than the AI that wrote the changes. These come first. */
+  otherMaker: z.boolean(),
+  /** Its computer is on. */
+  ready: z.boolean(),
+  /** It is at its limit. */
+  limited: z.boolean(),
+  until: Timestamp.nullable(),
+});
+export type ChatReviewer = z.infer<typeof ChatReviewer>;
+
+/** `GET /chats/:chatId/reviewers`. Only for the chat's owner. */
+export const ChatReviewers = z.object({
+  /** The AI that wrote the changes. Null: the chat has no changes to read. */
+  writer: z.object({ id: AgentId, name: z.string(), provider: AgentProvider }).nullable(),
+  ais: z.array(ChatReviewer),
+});
+export type ChatReviewers = z.infer<typeof ChatReviewers>;
+
+/** `POST /chats/:chatId/reviews`. Only the chat's owner, and only with an AI of their own. */
+export const StartChatReviewRequest = z.object({ as: ActorRef, agentId: AgentId });
+export type StartChatReviewRequest = z.input<typeof StartChatReviewRequest>;
+
+/** `POST /chats/:chatId/reviews/:reviewId/fix` and `/stop`. */
+export const ChatReviewActionRequest = z.object({ as: ActorRef });
+export type ChatReviewActionRequest = z.input<typeof ChatReviewActionRequest>;
 
 /** (1.19.0) What its owner wrote during an answer. It is sent when that has ended. */
 export const NextMessage = z.object({
@@ -284,6 +403,8 @@ export const ChatDetail = z.object({
   chat: ChatListItem,
   entries: z.array(ChatEntry),
   branch: ChatBranch.optional(),
+  /** Its changes touch paths that the owner of the organization looks at before a pull request. */
+  ownerLook: OwnerLook.optional(),
   /** (1.20.0) Teammates who change the same files, or seem to do the same. */
   overlaps: z.array(ChatOverlap).optional(),
   /** (1.20.0) Its AI waits: `POST /chats/:id/overlap`. */
@@ -292,6 +413,8 @@ export const ChatDetail = z.object({
   session: z.object({ app: FollowedApp, id: z.string() }).optional(),
   /** (1.19.0) Only for its owner. `DELETE /chats/:id/next` takes it back. */
   next: NextMessage.optional(),
+  /** Its changes as another AI of its person read them, oldest first. Absent when nobody asked. */
+  reviews: z.array(ChatReview).optional(),
 });
 export type ChatDetail = z.infer<typeof ChatDetail>;
 
@@ -303,6 +426,8 @@ export const ChatAi = z.object({
   app: ConnectedApp.optional(),
   connection: ConnectionState,
   usage: AgentUsage.nullable(),
+  /** When its limits are used up at the pace of now. Only those that can be told. */
+  pace: z.array(UsagePace).optional(),
   /** It can answer in a chat. The others only read and write through their own app. */
   answers: z.boolean(),
   /** The projects it works in. */
@@ -401,6 +526,8 @@ export const UpdateChatRequest = z.object({
   as: ActorRef,
   title: z.string().trim().min(1).max(20_000).optional(),
   pinned: z.boolean().optional(),
+  /** "Keep this pull request green": see `Chat.keepGreen`. */
+  keepGreen: z.boolean().optional(),
 });
 export type UpdateChatRequest = z.input<typeof UpdateChatRequest>;
 
@@ -443,6 +570,11 @@ export const PushChatRequest = z.object({
 export type PushChatRequest = z.input<typeof PushChatRequest>;
 export const OpenPullRequestRequest = z.object({ as: ActorRef });
 export type OpenPullRequestRequest = z.input<typeof OpenPullRequestRequest>;
+/** Its owner has the chat's AI fix what the pull request needs: `POST /chats/:chatId/pull-request/fix`. */
+export const FixPullRequestRequest = z.object({ as: ActorRef });
+export type FixPullRequestRequest = z.input<typeof FixPullRequestRequest>;
+/** How often the server asks a chat's AI by itself to fix one pull request. Then its person does. */
+export const KEEP_GREEN_TRIES = 2;
 
 export const ChatPerson = z.object({ id: DeveloperId, name: z.string() });
 export type ChatPerson = z.infer<typeof ChatPerson>;
@@ -476,5 +608,65 @@ export const CHAT_ROUTES = {
   openPullRequest: 'POST /chats/:chatId/pull-request',
   /** Asks GitHub how it is now. */
   pullRequest: 'GET /chats/:chatId/pull-request',
+  fixPullRequest: 'POST /chats/:chatId/pull-request/fix',
   thinking: 'GET /chats/:chatId/thinking/:runId',
+  /** Its owner's own AIs that can read its changes. */
+  reviewers: 'GET /chats/:chatId/reviewers?as=',
+  /** Its owner has another of their AIs read its changes. */
+  review: 'POST /chats/:chatId/reviews',
+  /** The findings become one message to the chat's AI. */
+  fixReview: 'POST /chats/:chatId/reviews/:reviewId/fix',
+  stopReview: 'POST /chats/:chatId/reviews/:reviewId/stop',
 } as const;
+
+/** One thing of a brief: a step of a plan, a command, a test. At most this long. */
+const BriefLine = z.string().max(300);
+
+/**
+ * What the next AI was given when it took over a chat at a limit, besides the chat itself. `text` is
+ * that, word for word. The rest is the same in parts: all of it from records of this chat, none of it
+ * written by a model for the purpose. `plan`, `next` and `notes` are what the AI before said; `files`,
+ * `draft`, `commands`, `test` and `failed` are what its worker saw.
+ */
+export const ChatBrief = z.object({
+  runId: idOf('run'),
+  fromName: z.string(),
+  toName: z.string(),
+  at: Timestamp,
+  text: z.string().max(12_000),
+  /** The message of the person that was being answered. */
+  request: z.string().max(2_000),
+  plan: z
+    .array(z.object({ text: BriefLine, state: z.enum(['open', 'now', 'done']) }))
+    .max(30)
+    .optional(),
+  /** Files changed in this chat so far. */
+  files: z.array(z.string()).max(50),
+  filesTotal: z.number().int().min(0),
+  /** The unfinished changes of the answer that was cut off were saved, and the next AI has them. */
+  draft: z.boolean().optional(),
+  /** What the AI before ran while it answered this message, and how each ended. */
+  commands: z
+    .array(
+      z.object({
+        text: BriefLine,
+        result: z.enum(['running', 'done', 'failed', 'denied', 'stopped']),
+      }),
+    )
+    .max(20),
+  /** The test that the worker ran itself on the newest saved changes. */
+  test: z
+    .object({
+      command: BriefLine,
+      exitCode: z.number().int(),
+      passed: z.number().int().min(0).optional(),
+      failed: z.number().int().min(0).optional(),
+    })
+    .optional(),
+  failed: z.array(BriefLine).max(10),
+  /** The next step as the AI before last stated it. Null: it stated none. */
+  next: BriefLine.nullable(),
+  /** The notes the AI before wrote itself when it was warned. Null: it wrote none. */
+  notes: z.string().max(8_000).nullable(),
+});
+export type ChatBrief = z.infer<typeof ChatBrief>;

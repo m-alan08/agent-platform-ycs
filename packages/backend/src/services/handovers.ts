@@ -7,9 +7,13 @@ import {
   type ChatHandover,
   HandOverChatRequest,
   HandoverActionRequest,
+  type HandoverPreview,
   MAX_CHAT_TEXT,
+  MAX_HANDOVER_SAID,
+  findSecrets,
   newId,
 } from '@ycs/protocol';
+import { assertNoSecrets } from '@ycs/messaging';
 import {
   type Ctx,
   AppError,
@@ -34,7 +38,10 @@ interface Doc {
   note: string;
   /** The end of the chat, as its AI would read it. */
   said: string;
+  /** What its person says was tried and did not work. */
+  tried?: string;
   chatId?: string;
+  decidedAt?: string;
 }
 interface Row {
   id: string;
@@ -46,8 +53,8 @@ interface Row {
   doc: string;
 }
 
-/** How much of the chat's end goes along. */
-const SAID = 6000;
+/** In place of a chat's end that holds something that looks like a secret: that part stays behind. */
+const LEFT_OUT = '(Left out: it held something that looks like a secret.)';
 
 const view = (ctx: Ctx, r: Row, forTaker: boolean): ChatHandover => {
   const d = JSON.parse(r.doc) as Doc;
@@ -62,6 +69,7 @@ const view = (ctx: Ctx, r: Row, forTaker: boolean): ChatHandover => {
     note: d.note,
     state: r.state,
     ...(forTaker && d.chatId ? { chatId: d.chatId } : {}),
+    ...(d.decidedAt ? { decidedAt: d.decidedAt } : {}),
     at: r.created_at,
   };
 };
@@ -72,13 +80,60 @@ const rowOf = (ctx: Ctx, id: string) => {
   return r;
 };
 
+/** The chat, for its own person. Nobody else gives it, or reads what would go over. */
+function givers(ctx: Ctx, chatId: string, as: { kind: string; id: string }) {
+  const c = chatRecord(ctx, chatId);
+  if (as.kind !== 'human' || as.id !== c.ownerId)
+    throw forbidden('only the person whose chat it is can hand it over');
+  return c;
+}
+
+/** What goes over of the chat as it is now, when its person changes nothing. */
+function offered(ctx: Ctx, c: ReturnType<typeof chatRecord>) {
+  const branch = getChat(ctx, c.id).branch;
+  const base = branch?.state === 'pushed' ? pushedOf(ctx, c.id, branch.name) : null;
+  const said = readingOf(ctx, c).lines.join('\n').slice(-MAX_HANDOVER_SAID);
+  return { base, said: findSecrets(said).length ? LEFT_OUT : said };
+}
+
+/** Before it is sent: exactly what the teammate would get. */
+export function previewHandover(ctx: Ctx, chatId: string, as: string | undefined): HandoverPreview {
+  const c = givers(ctx, chatId, assertActor(ctx, parseActorKey(as ?? '')));
+  const { base, said } = offered(ctx, c);
+  return { title: c.title, repository: c.repository, branch: base ? base.branch : null, said };
+}
+
+const fromChat = (ctx: Ctx, id: string) =>
+  ctx.db.get<{ id: string | null }>(
+    'SELECT from_chat_id AS id FROM chat_handovers WHERE id = ?',
+    id,
+  )?.id;
+
+/** The giver's window reads again. Their chat may be gone: then there is nobody to tell. */
+function tellGiver(ctx: Ctx, r: Row) {
+  const chatId = fromChat(ctx, r.id);
+  if (!chatId) return;
+  ctx.emit('task.updated', r.project_id, chatRecord(ctx, chatId).taskId);
+}
+
+/** What became of those given from this chat, newest first. The taker's chat is not named. */
+export function givenFrom(ctx: Ctx, chatId: string, as: string | undefined): ChatHandover[] {
+  const c = givers(ctx, chatId, assertActor(ctx, parseActorKey(as ?? '')));
+  return ctx.db
+    .all<Row>(
+      'SELECT * FROM chat_handovers WHERE from_chat_id = ? ORDER BY created_at DESC, rowid DESC',
+      c.id,
+    )
+    .map((r) => view(ctx, r, false));
+}
+
 export function handOverChat(ctx: Ctx, chatId: string, input: unknown): ChatHandover {
   const req = HandOverChatRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
-    const c = chatRecord(ctx, chatId);
-    if (req.as.kind !== 'human' || req.as.id !== c.ownerId)
-      throw forbidden('only the person whose chat it is can hand it over');
+    const c = givers(ctx, chatId, req.as);
+    // What its person wrote is theirs to correct, here and not when it is taken.
+    assertNoSecrets({ note: req.note, said: req.said, tried: req.tried });
     if (req.to === c.ownerId) throw conflict('This chat is yours already.');
     if (!inProject(ctx, req.to, c.projectId)) throw notFound('teammate', req.to); // nobody learns who is elsewhere
     if (
@@ -89,15 +144,15 @@ export function handOverChat(ctx: Ctx, chatId: string, input: unknown): ChatHand
       )
     )
       throw conflict('They have this one already, and have not decided yet.');
-    const branch = getChat(ctx, c.id).branch;
-    const base = branch?.state === 'pushed' ? pushedOf(ctx, c.id, branch.name) : null;
+    const { base, said } = offered(ctx, c);
     const d: Doc = {
       title: c.title,
       repository: c.repository,
       branch: base ? base.branch : null,
       ...(base ? { base } : {}),
       note: req.note,
-      said: readingOf(ctx, c).lines.join('\n').slice(-SAID),
+      said: req.said ?? said,
+      ...(req.tried ? { tried: req.tried } : {}),
     };
     const row: Row = {
       id: newId('handover'),
@@ -153,12 +208,16 @@ export function firstMessage(d: Doc, from: string): string {
     `${from} hands this work over to me: “${d.title}”.`,
     d.note && `${from} says: ${d.note}`,
     where,
+    // A claim of its person, not something that was observed.
+    d.tried && `${from} says this was tried and did not work:\n${d.tried}`,
     'First say in a few lines what is done and what is left, then go on with it.',
-    `This is how ${from}'s chat ended:`,
+    d.said.trim()
+      ? `This is how ${from}'s chat ended:`
+      : `${from} sent nothing of their chat along.`,
   ]
     .filter(Boolean)
     .join('\n\n');
-  return `${head}\n\n${d.said}`.slice(0, MAX_CHAT_TEXT);
+  return (d.said.trim() ? `${head}\n\n${d.said}` : head).slice(0, MAX_CHAT_TEXT);
 }
 
 export function takeHandover(ctx: Ctx, id: string, input: unknown): ChatHandover {
@@ -184,26 +243,52 @@ export function takeHandover(ctx: Ctx, id: string, input: unknown): ChatHandover
     } catch (e) {
       // Something in the chat's end looks like a secret: that part stays behind.
       if (!(e instanceof AppError) || e.code !== 'secret_detected') throw e;
-      chat = start('(Left out: it held something that looks like a secret.)');
+      chat = start(LEFT_OUT);
     }
     const taken: Row = {
       ...r,
       state: 'taken',
-      doc: JSON.stringify({ ...d, chatId: chat.chat.id }),
+      doc: JSON.stringify({ ...d, chatId: chat.chat.id, decidedAt: iso(ctx) }),
     };
     ctx.db.run(
       'UPDATE chat_handovers SET state = ?, doc = ? WHERE id = ?',
       ...[taken.state, taken.doc, r.id],
     );
+    tellGiver(ctx, r);
     return view(ctx, taken, true);
   });
 }
 
+/** It is over without a chat: the teammate dismissed it, or its giver took it back. */
+function end(ctx: Ctx, r: Row, state: 'dismissed' | 'withdrawn'): Row {
+  if (r.state !== 'waiting') return r;
+  const d = JSON.parse(r.doc) as Doc;
+  const ended: Row = { ...r, state, doc: JSON.stringify({ ...d, decidedAt: iso(ctx) }) };
+  ctx.db.run(
+    'UPDATE chat_handovers SET state = ?, doc = ? WHERE id = ?',
+    ...[ended.state, ended.doc, r.id],
+  );
+  tellGiver(ctx, r);
+  return ended;
+}
+
 export function dismissHandover(ctx: Ctx, id: string, input: unknown): ChatHandover {
+  return ctx.db.tx(() => view(ctx, end(ctx, decidedBy(ctx, id, input), 'dismissed'), true));
+}
+
+/** By its giver, while nobody has decided: the teammate's row goes away. */
+export function takeBackHandover(ctx: Ctx, id: string, input: unknown): ChatHandover {
+  const { as } = HandoverActionRequest.parse(input);
   return ctx.db.tx(() => {
-    const r = decidedBy(ctx, id, input);
-    if (r.state === 'waiting')
-      ctx.db.run("UPDATE chat_handovers SET state = 'dismissed' WHERE id = ?", r.id);
-    return view(ctx, r.state === 'waiting' ? { ...r, state: 'dismissed' } : r, true);
+    assertActor(ctx, as);
+    const r = rowOf(ctx, id);
+    // Somebody else learns nothing of it, not even that it is there.
+    if (as.kind !== 'human' || as.id !== r.from_owner_id) throw notFound('handover', id);
+    if (r.state === 'taken') throw conflict('They took it already.');
+    if (r.state === 'dismissed') throw conflict('This handover is over.');
+    const back = end(ctx, r, 'withdrawn');
+    // Their sidebar reads again, also when the chat it came from is gone.
+    if (!fromChat(ctx, r.id)) ctx.emit('task.updated', r.project_id, r.id);
+    return view(ctx, back, false);
   });
 }

@@ -100,6 +100,7 @@ import {
   itWorks,
   mayStartSince,
 } from './working';
+import { mayContinue, noteContinue, waitsAtLimit } from './continues';
 
 const OPEN: RunStatus[] = ['awaiting_approval', 'queued', 'running', 'paused'];
 
@@ -1317,7 +1318,7 @@ export function rewriteRun(
  * one that waited for a limit when a person resumed it: it is their plan, and it goes on until the
  * provider itself refuses. To resume what somebody had paused says nothing about the plan.
  */
-function waitsAtLimit(ctx: Ctx, r: Run): boolean {
+function leavesTheRest(ctx: Ctx, r: Run): boolean {
   if (r.checkpoint?.output || !objectiveTaskOf(ctx, r.taskId)) return false;
   const resumed = r.history.findLast((h) => h.from === 'paused' || h.to === 'paused');
   if (resumed?.to !== 'queued' || !resumed.by?.startsWith('human:')) return true;
@@ -1328,7 +1329,7 @@ function waitsAtLimit(ctx: Ctx, r: Run): boolean {
 
 /** The limit that keeps this run from starting now, or null. */
 function limitOf(ctx: Ctx, r: Run) {
-  if (!waitsAtLimit(ctx, r)) return null;
+  if (!leavesTheRest(ctx, r)) return null;
   const usage = usageIn(ctx, r.agent.id, r.projectId);
   if (usage?.state !== 'limited') return null;
   // Nobody knows when it is over, and this one has waited its hour: only trying can tell.
@@ -1346,7 +1347,7 @@ export function stopAtLimit(ctx: Ctx, agentId: string): void {
     ),
   );
   for (const r of running) {
-    if (r.chatId || r.limitReached || !waitsAtLimit(ctx, r)) continue;
+    if (r.chatId || r.limitReached || !leavesTheRest(ctx, r)) continue;
     const usage = usageIn(ctx, agentId, r.projectId);
     if (usage?.state === 'limited' && !isShortWait(ctx, usage.resetsAt))
       save(ctx, { ...r, limitReached: { until: usage.resetsAt } });
@@ -1469,6 +1470,9 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
       }
       // (1.17.0) A stopped answer of the same chat is still saving what it has: that comes first.
       if (r.chatId && otherAtWork(ctx, r)) continue;
+      // An answer goes on by itself after a limit only so often; then it waits for its person.
+      const goesOn = waitsAtLimit(r);
+      if (goesOn && !mayContinue(ctx, r)) continue;
       // An older worker would answer a teammate's question with all the rights of its person.
       if (r.question && !req.can?.includes('questions')) continue;
       if (!r.cancelRequested && !mayAnswer(ctx, r)) continue;
@@ -1605,6 +1609,7 @@ function claim(ctx: Ctx, input: unknown, ended: string[]): { run: Run | null } {
       delete claimed.trace;
       dropLive(ctx, claimed.id);
       save(ctx, claimed);
+      if (goesOn) noteContinue(ctx, claimed);
       // From now on its post says that an AI is at it.
       if (claimed.question) tellChannelOf(ctx, claimed.question.id);
       recordRunEvent(ctx, {
