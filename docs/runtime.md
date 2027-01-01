@@ -124,6 +124,7 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
   asks nobody, the person agrees to it once on this computer. Until then, after a no, when a teammate's AI wrote in the
   chat, or when a repository's `.codex/config.toml` turned the questions off, it is "Ask for approval".
   What they allow "in this session" holds for the chat while the worker runs, though Codex may start again in between.
+  Not so for plain commands: its question does not say all that Codex goes by, so they are asked about again then.
 - Claude asks here when Claude Code itself would: its modes, rules, settings and hooks decide, and nothing of ours adds a
   question.
   - Its person's own settings hold by themselves, and so do the local ones of the project (`.claude/settings.local.json`,
