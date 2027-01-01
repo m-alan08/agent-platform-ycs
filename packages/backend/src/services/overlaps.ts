@@ -113,6 +113,8 @@ export function meetingsOf(ctx: Ctx, c: Chat, whose: 'teammates' | 'own' = 'team
         (!x.claim || (x.chat.from && x.chat.updatedAt < since(ELSEWHERE_MS)))
       )
         return [];
+      // The same message to several AIs: the chats of one set do the same work on purpose.
+      if (c.setId && x.chat.setId === c.setId) return [];
       const files = x.claim ? overlappingPaths(paths, x.claim.paths) : [];
       const alike = () =>
         about.some((a) => [x.chat.title, ...x.says].some((b) => soundsAlike(a, b)));

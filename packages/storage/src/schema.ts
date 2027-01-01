@@ -1064,4 +1064,19 @@ export const MIGRATIONS: string[] = [
   CREATE INDEX usage_readings_agent ON usage_readings (agent_id, kind, seq);
   CREATE INDEX usage_readings_read ON usage_readings (read_at);
   `,
+  // Messages that a person has sent later, once or again and again. `next_at` is null while one is
+  // paused, stopped or over. One that is sent in a chat goes with that chat.
+  `
+  CREATE TABLE chat_schedules (
+    id TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL REFERENCES developers(id),
+    workspace_id TEXT,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    chat_id TEXT REFERENCES chats(id) ON DELETE CASCADE,
+    next_at TEXT,
+    doc TEXT NOT NULL
+  );
+  CREATE INDEX chat_schedules_owner ON chat_schedules (owner_id);
+  CREATE INDEX chat_schedules_next ON chat_schedules (next_at);
+  `,
 ];

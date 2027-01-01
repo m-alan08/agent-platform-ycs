@@ -195,9 +195,17 @@ import {
   sendToChat,
   startChat,
   goBack,
+  keepChat,
   stopChat,
   updateChat,
 } from './services/chats';
+import {
+  createSchedule,
+  deleteSchedule,
+  listSchedules,
+  runSchedules,
+  updateSchedule,
+} from './services/schedules';
 import {
   deleteChat,
   eraseDeletedChat,
@@ -995,6 +1003,16 @@ export function createApp(opts: AppOptions) {
       return issueOfChat(ctx, github, body).then((issue) => startChat(ctx, body, undefined, issue));
     },
     201,
+  );
+  route('POST', '/chats/:chatId/keep', ({ params, body }) => keepChat(ctx, params.chatId!, body));
+  // --- scheduled chats: a person's own message, sent later. Only theirs to see and change.
+  route('GET', '/schedules', ({ query }) => listSchedules(ctx, query.as));
+  route('POST', '/schedules', ({ body }) => (runsAllowed(), createSchedule(ctx, body)), 201);
+  route('PATCH', '/schedules/:scheduleId', ({ params, body }) =>
+    updateSchedule(ctx, params.scheduleId!, body),
+  );
+  route('DELETE', '/schedules/:scheduleId', ({ params, query }) =>
+    deleteSchedule(ctx, params.scheduleId!, query.as),
   );
   route(
     'POST',
@@ -1976,9 +1994,21 @@ export function createApp(opts: AppOptions) {
       console.warn(`[ycs] erasing an old copy: ${(e as Error).message}`);
     }
   };
+  /** Scheduled messages whose time has come. Once a minute: the hourly tidy is too coarse for a time of day. */
+  const sendScheduled = () => {
+    if (!runsOn) return;
+    try {
+      runSchedules(ctx);
+    } catch (e) {
+      console.warn(`[ycs] schedules: ${(e as Error).message}`);
+    }
+  };
   tidy();
+  sendScheduled();
   const tidyTimer = setInterval(tidy, 3_600_000);
   tidyTimer.unref();
+  const scheduleTimer = setInterval(sendScheduled, 60_000);
+  scheduleTimer.unref();
   const reapTimer = setInterval(reap, 60_000);
   reapTimer.unref();
   /** Idempotent shutdown: stop accepting, drop open (incl. SSE) connections, close the DB. */
@@ -1988,6 +2018,7 @@ export function createApp(opts: AppOptions) {
       closed = true;
       if (deadlineTimer) clearTimeout(deadlineTimer);
       clearInterval(tidyTimer);
+      clearInterval(scheduleTimer);
       clearInterval(reapTimer);
       for (const m of modules) m.close?.();
       server.close(() => {

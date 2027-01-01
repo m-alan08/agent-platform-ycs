@@ -19,6 +19,7 @@ import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BranchChanges, Changes } from '@/components/branch';
 import { Brief } from '@/components/brief';
 import { ReviewAsk, ReviewEntry } from '@/components/review';
+import { ChatSet } from '@/components/chat-set';
 import { ChatTitle } from '@/components/chat-title';
 import { Composer } from '@/components/composer';
 import { Copy } from '@/components/copy';
@@ -313,6 +314,15 @@ function ChatView({ id }: { id: string }) {
           </a>
         )}
         {chat.from && <p className="shrink-0 text-xs text-muted">In {appName(chat.from.app)}</p>}
+        {(detail as ChatDetail).set && (
+          <ChatSet
+            set={(detail as ChatDetail).set!}
+            chatId={chat.id}
+            keep={
+              own && me ? () => api.keepChat(chat.id, { as }).then(() => res.reload()) : undefined
+            }
+          />
+        )}
       </header>
 
       <div
@@ -494,6 +504,16 @@ function ChatView({ id }: { id: string }) {
               askIn={chat.repository && auth === 'required' ? id : undefined}
               onAsked={res.reload}
               onEmptyUp={() => entries.findLast((e) => e.type === 'message')?.text}
+              onLater={
+                me
+                  ? async (text, when) => {
+                      await api.createSchedule({
+                        ...{ as, chatId: chat.id, text, ...when },
+                        ...(chosen ? { agentId: chosen.agentId } : {}),
+                      });
+                    }
+                  : undefined
+              }
               names={() => namesIn(entries.flatMap((e) => ('text' in e && e.text ? [e.text] : [])))}
               note={project && readers(project, auth === 'required' && !founder)}
             >
@@ -739,11 +759,13 @@ function Entry({
   if (e.type === 'switch') {
     const text = e.limit
       ? `${e.fromName} reached its limit. ${e.toName} is continuing.`
-      : e.back
-        ? `${e.toName} has room again.`
-        : e.unavailable
-          ? `${e.fromName} could not start. ${e.toName} is continuing.`
-          : `${e.toName} is continuing.`;
+      : e.nearly
+        ? `${e.fromName} is nearly used up. ${e.toName} answers.`
+        : e.back
+          ? `${e.toName} has room again.`
+          : e.unavailable
+            ? `${e.fromName} could not start. ${e.toName} is continuing.`
+            : `${e.toName} is continuing.`;
     return (
       <div className="space-y-7">
         {e.changes && changesOf(e.changes, true)}

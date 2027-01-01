@@ -26,6 +26,7 @@ export * from './owner';
 export * from './channels';
 export * from './clash';
 export * from './chats';
+export * from './schedules';
 export * from './computers';
 export * from './file-names';
 export * from './joining';

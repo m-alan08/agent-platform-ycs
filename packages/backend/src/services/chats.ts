@@ -21,6 +21,9 @@ import {
   CHATS_PAGE,
   type ChatListItem,
   type ChatPullRequest,
+  type ChatSetMember,
+  KeepChatRequest,
+  USAGE_NEAR_PERCENT,
   type ChatPerson,
   type ChatLive,
   type ChatOptions,
@@ -165,6 +168,8 @@ interface ChatMessage {
   back?: true;
   /** Its person went back to the answer of the message before it, and wrote this from there. */
   wentBack?: true;
+  /** The AI that would have answered it, had it not been nearly used up: its id. */
+  nearly?: string;
 }
 
 /** The run that goes on after another model of the same AI ran out in this one. */
@@ -394,6 +399,9 @@ function continuesWith(ctx: Ctx, r: Run): Pick<ChatStatus, 'continues'> {
     },
   };
 }
+
+/** How a chat stands now. */
+export const chatStatus = (ctx: Ctx, c: Chat): ChatStatus => statusOf(ctx, latestRun(ctx, c));
 
 const listItem = (ctx: Ctx, c: Chat, latest = latestRun(ctx, c)): ChatListItem => ({
   ...c,
@@ -717,6 +725,7 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
   });
   const shown = new Set(path.map((m) => m.id));
   const backs = new Set(path.flatMap((m) => (m.back ? [ASKED + m.id] : [])));
+  const nearlies = new Map(path.flatMap((m) => (m.nearly ? [[ASKED + m.id, m.nearly]] : [])));
   const briefs = new Set(
     ctx.db
       .all<{ id: string }>('SELECT run_id AS id FROM chat_briefs WHERE chat_id = ?', c.id)
@@ -724,6 +733,20 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
   );
   runs.forEach((r, i) => {
     const before = runs[i - 1];
+    // It was nearly used up, so the other one answers: said also where it never answered here.
+    const nearly = nearlies.get(r.idempotencyKey ?? '');
+    if (nearly && nearly !== r.agent.id && (!before || before.agent.id === r.agent.id))
+      out.push({
+        type: 'switch',
+        id: r.id,
+        fromName: agentName(nearly),
+        toName: agentName(r.agent.id),
+        limit: false,
+        nearly: true,
+        summary: null,
+        changes: null,
+        at: r.createdAt,
+      });
     if (before && before.agent.id !== r.agent.id) {
       const h = handoffs.findLast(
         (x) => r.idempotencyKey === HANDOFF + x.id && x.from.id === before.agent.id,
@@ -732,8 +755,9 @@ export function entriesOf(ctx: Ctx, c: Chat, version = versionOf(ctx, c)): ChatE
       out.push({
         type: 'switch',
         id: r.id,
-        fromName: agentName(before.agent.id),
+        fromName: agentName(nearly ?? before.agent.id),
         toName: agentName(r.agent.id),
+        ...(nearly ? { nearly: true } : {}),
         limit: !!h,
         ...(r.idempotencyKey?.startsWith(INSTEAD) ? { unavailable: true } : {}),
         ...(left.length ? { leftBehind: left } : {}),
@@ -874,6 +898,7 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
   const pause = pauseOf(ctx, version.runs.at(-1), other, person(ctx));
   const ownerLook = ownerLookOf(ctx, c);
   const reviews = reviewsIn(ctx, c, version.runs);
+  const set = setOf(ctx, c);
   return {
     chat: listItem(ctx, c, version.runs.at(-1)),
     entries,
@@ -896,7 +921,54 @@ export function getChat(ctx: Ctx, id: string, at?: string): ChatDetail {
     ...(session ? { session } : {}),
     ...(next ? { next } : {}),
     ...(reviews.length ? { reviews } : {}),
+    ...(set.length > 1 ? { set } : {}),
   };
+}
+
+/** The chats that the same first message went to, in the order their AIs were named. */
+function setOf(ctx: Ctx, c: Chat): ChatSetMember[] {
+  if (!c.setId) return [];
+  return docs<Chat>(
+    ctx.db.all(
+      `SELECT doc FROM chats WHERE owner_id = ? AND json_extract(doc, '$.setId') = ? ORDER BY rowid`,
+      c.ownerId,
+      c.setId,
+    ),
+  ).map((x) => {
+    const runs = chatRuns(ctx, x);
+    const first =
+      runs[0] && doc<Agent>(ctx.db.get('SELECT doc FROM agents WHERE id = ?', runs[0].agent.id));
+    return {
+      chatId: x.id,
+      agentName: first ? aiName(first) : 'AI',
+      ...(first ? { provider: first.provider } : {}),
+      state: statusOf(ctx, runs.at(-1)).state,
+      ...(x.kept === undefined ? {} : { kept: x.kept }),
+    };
+  });
+}
+
+/** Its person keeps this one of a set. The others stay as they are, marked as not kept. */
+export function keepChat(ctx: Ctx, id: string, input: unknown): ChatDetail {
+  const req = KeepChatRequest.parse(input);
+  return ctx.db.tx(() => {
+    assertActor(ctx, req.as);
+    const c = ownChat(ctx, id, req.as);
+    if (!c.setId) throw invalid('This chat was not started together with others.');
+    const all = docs<Chat>(
+      ctx.db.all(
+        `SELECT doc FROM chats WHERE owner_id = ? AND json_extract(doc, '$.setId') = ?`,
+        c.ownerId,
+        c.setId,
+      ),
+    );
+    for (const x of all) {
+      // Its place among the others stays: nothing was written in it.
+      saveChat(ctx, { ...x, kept: x.id === c.id });
+      ctx.emit('task.updated', x.projectId, x.taskId);
+    }
+    return getChat(ctx, id);
+  });
 }
 
 /** What its owner opens in the AI's own app. */
@@ -1116,6 +1188,42 @@ function chooseAi(
   return same && (same.ready || !best.ready) ? same : best;
 }
 
+/** A window that resets this soon is waited for: nothing moves for a few minutes. */
+const RESETS_SOON_MS = 10 * 60_000;
+
+/** Its five-hour window, as last read, is nearly used up and does not reset within minutes. */
+function nearlyUsedUp(ctx: Ctx, a: ChatAi): boolean {
+  if (a.usage?.state === 'limited') return false; // that is a limit, which has its own way
+  const w = a.usage?.windows?.find((x) => x.kind === 'five_hour');
+  return (
+    !!w?.resetsAt &&
+    w.usedPercent >= USAGE_NEAR_PERCENT &&
+    Date.parse(w.resetsAt) - ctx.now().getTime() > RESETS_SOON_MS
+  );
+}
+
+/**
+ * Before a new message goes to `ai`, which the server chose: when its five-hour window is nearly
+ * used up, another of the person's AIs that may answer here and has room answers instead, so that no
+ * answer is begun that would not fit. Undefined: `ai` answers. Only readings count: an AI without one
+ * is never passed over. An answer under way is never moved by this.
+ */
+function ratherThan(ctx: Ctx, c: Chat, ai: ChatAi, withFiles: boolean): ChatAi | undefined {
+  if (!nearlyUsedUp(ctx, ai)) return undefined;
+  return aisOf(ctx, c.ownerId).find(
+    (a) =>
+      a.id !== ai.id &&
+      a.answers &&
+      a.projectIds.includes(c.projectId) &&
+      !(withFiles && lacks(ctx, a.id, 'files')) &&
+      !a.out &&
+      a.usage?.state !== 'limited' &&
+      !nearlyUsedUp(ctx, a) &&
+      // Not to one whose computer is off while this one's is on.
+      (!!a.ready || !ai.ready),
+  );
+}
+
 /** Remember what the person chose with this message. Theirs to change with any later one. */
 function withChoice(
   ctx: Ctx,
@@ -1171,12 +1279,16 @@ function chatsBeside(ctx: Ctx, c: Chat, whose: 'own' | 'teammates', most: number
       `SELECT doc FROM chats WHERE project_id = ? AND id != ? AND ${isShown()}
          AND owner_id ${whose === 'own' ? '=' : '!='} ? AND json_extract(doc, '$.repository') IS ?
          AND (updated_at >= ? OR ${working})
+         AND (? IS NULL OR json_extract(doc, '$.setId') IS NOT ?)
        ORDER BY ${working} DESC, updated_at DESC, rowid DESC LIMIT ?`,
       c.projectId,
       c.id,
       c.ownerId,
       c.repository,
       new Date(ctx.now().getTime() - TEAMMATES_MS).toISOString(),
+      // The other chats of its set do the same work on purpose: its AI is not told of them.
+      c.setId ?? null,
+      c.setId ?? null,
       most,
     ),
   );
@@ -2078,7 +2190,7 @@ export function addMessage(
   c: Chat,
   message: Pick<
     ChatMessage,
-    'text' | 'retryOf' | 'filesOf' | 'once' | 'picked' | 'back' | 'wentBack'
+    'text' | 'retryOf' | 'filesOf' | 'once' | 'picked' | 'back' | 'wentBack' | 'nearly'
   > & {
     parentId: string | null;
   },
@@ -2185,53 +2297,60 @@ export function startChat(
     assertNoSecrets({ message: req.text });
     const files = unsentFiles(ctx, req.as.id, req.fileIds);
     const now = iso(ctx);
-    const draft: Chat = {
-      schemaVersion: 1,
-      id: newId('chat'),
-      projectId: project.id,
-      taskId: '',
-      ownerId: req.as.id,
-      title: titleFrom(
-        req.text || issue?.title.trim() || files[0]?.name || `Issue #${issue!.number}`,
-      ),
-      repository: req.repository ?? null,
-      ...(issue ? { issue: { number: issue.number, title: issue.title, url: issue.url } } : {}),
-      createdAt: now,
-      updatedAt: now,
-    };
-    const ai = chooseAi(ctx, draft, req.agentId, undefined, !!files.length);
-    const task = createTask(ctx, {
-      project: project.id,
-      as: req.as,
-      title: draft.title,
-      assignee: { kind: 'agent', id: ai.id },
-      notifyAssignee: false,
-      via: 'chat',
-    });
-    if (req.mode) assertMode(ctx, ai.id, req.mode);
-    const c = withChoice(
-      ctx,
-      { ...draft, taskId: task.id, ...(req.mode ? { modes: { [ai.id]: req.mode } } : {}) },
-      req,
-    );
-    saveChat(ctx, c);
-    requestAnswer(
-      ctx,
-      c,
-      ai.id,
-      ASKED +
-        addMessage(
-          ctx,
-          c,
-          { text: issue ? withIssue(req.text, issue) : req.text, parentId: null },
-          files,
+    const { alsoAgentIds: also, ...first } = req;
+    const id = newId('chat');
+    /** One chat with its own task, and so its own branch and working copy. */
+    const one = (asked: typeof first, chatId: string): string => {
+      const draft: Chat = {
+        schemaVersion: 1,
+        id: chatId,
+        projectId: project.id,
+        taskId: '',
+        ownerId: req.as.id,
+        title: titleFrom(
+          req.text || issue?.title.trim() || files[0]?.name || `Issue #${issue!.number}`,
         ),
-      undefined,
-      begins,
-    );
-    // Whoever works on the same thing hears of it now, not when a computer takes the work.
-    noteWork(ctx, c, [], person(ctx));
-    return getChat(ctx, c.id);
+        repository: req.repository ?? null,
+        ...(issue ? { issue: { number: issue.number, title: issue.title, url: issue.url } } : {}),
+        // The same message to several AIs: each chat says which set it is of.
+        ...(also ? { setId: id } : {}),
+        createdAt: now,
+        updatedAt: now,
+      };
+      const chosen = chooseAi(ctx, draft, asked.agentId, undefined, !!files.length);
+      // Not when they named it: that is theirs to decide.
+      const other = asked.agentId ? undefined : ratherThan(ctx, draft, chosen, !!files.length);
+      const ai = other ?? chosen;
+      const task = createTask(ctx, {
+        project: project.id,
+        as: req.as,
+        title: draft.title,
+        assignee: { kind: 'agent', id: ai.id },
+        notifyAssignee: false,
+        via: 'chat',
+      });
+      if (asked.mode) assertMode(ctx, ai.id, asked.mode);
+      const c = withChoice(
+        ctx,
+        { ...draft, taskId: task.id, ...(asked.mode ? { modes: { [ai.id]: asked.mode } } : {}) },
+        asked,
+      );
+      saveChat(ctx, c);
+      const message = {
+        text: issue ? withIssue(req.text, issue) : req.text,
+        parentId: null,
+        ...(other ? { nearly: chosen.id } : {}),
+      };
+      requestAnswer(ctx, c, ai.id, ASKED + addMessage(ctx, c, message, files), undefined, begins);
+      // Whoever works on the same thing hears of it now, not when a computer takes the work.
+      noteWork(ctx, c, [], person(ctx));
+      return c.id;
+    };
+    one(first, id);
+    // The model and the mode are of the first AI; the others answer as they usually do.
+    const { model: _model, effort: _effort, extraCostOk: _ok, mode: _mode, ...plain } = first;
+    for (const agentId of also ?? []) one({ ...plain, agentId }, newId('chat'));
+    return getChat(ctx, id);
   });
 }
 
@@ -2310,7 +2429,11 @@ function say(ctx: Ctx, own: Chat, req: Said): void {
   const usual = usualAi(ctx, c);
   // Not when they name an AI, now or since it was taken over: that is theirs to decide.
   const first = req.agentId || req.once ? undefined : firstAgain(ctx, went, usual);
-  const ai = chooseAi(ctx, c, req.agentId, first ?? usual, !!files.length || hasFiles(ctx, c));
+  const withFiles = !!files.length || hasFiles(ctx, c);
+  const chosen = chooseAi(ctx, c, req.agentId, first ?? usual, withFiles);
+  // Nearly used up, and another one has room: that one answers this message. Not when they named it.
+  const other = req.agentId ? undefined : ratherThan(ctx, c, chosen, withFiles);
+  const ai = other ?? chosen;
   handTo(ctx, getTaskRecord(ctx, c.taskId), ai.id, req.as);
   const how = {
     ...(req.once ? { once: true as const } : {}),
@@ -2319,6 +2442,7 @@ function say(ctx: Ctx, own: Chat, req: Said): void {
     ...(backTo && message.parentId === backTo && !req.editOf && !req.retryOf
       ? { wentBack: true as const }
       : {}),
+    ...(other ? { nearly: chosen.id } : {}),
   };
   requestAnswer(ctx, c, ai.id, ASKED + addMessage(ctx, c, { ...message, ...how }, files));
   if (!req.editOf && !req.retryOf && !req.once) forgetNext(ctx, c.id);

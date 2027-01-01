@@ -1,5 +1,7 @@
 'use client';
 
+import { MAX_SET } from '@ycs/protocol';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { AiPortraits, Worlds } from '@/components/ai-faces';
@@ -22,6 +24,7 @@ import { useIdentity } from '@/lib/identity';
 import { keep, useLive, useResource } from '@/lib/live';
 import { lastMode, rememberMode } from '@/lib/modes';
 import { type Sending, arrived, sendOnce } from '@/lib/optimistic';
+import { alsoChoices } from '@/lib/schedules';
 
 const PLACE = 'ycs.chat.place';
 const PICK = 'ycs.chat.pick';
@@ -47,6 +50,9 @@ export default function NewChatPage() {
   const [pick, setPick] = useState<Pick>(null);
   /** Undefined: the one that the AI starts in. */
   const [mode, setMode] = useState<string>();
+  /** More of the person's AIs that get the same first message, each in a chat of its own. */
+  const [also, setAlso] = useState<string[]>([]);
+  const [scheduled, setScheduled] = useState(false);
   const [sending, setSending] = useState<Sending | null>(null);
   /** The issue that the chat starts from, and where it was chosen. */
   const [issue, setIssue] = useState<(ChatIssue & { place: string }) | null>(null);
@@ -91,6 +97,9 @@ export default function NewChatPage() {
     (a) => a.answers && !!place && a.projectIds.includes(place.projectId),
   );
   const chosen = validPick(pick, ais);
+  // Only with an AI that they named, in a repository: each gets its own branch there.
+  const others = chosen && place?.repository ? ais.filter((a) => a.id !== chosen.agentId) : [];
+  const alsoAsked = also.filter((id) => others.some((a) => a.id === id)).slice(0, MAX_SET - 1);
   const modes = ais.find((a) => a.id === chosen?.agentId)?.own;
   const ownMode =
     modes?.modes.find((m) => m.id === mode)?.id ??
@@ -186,6 +195,8 @@ export default function NewChatPage() {
                       ...(from ? { issue: from.number } : {}),
                       ...chosen,
                       ...(ownMode ? { mode: ownMode } : {}),
+                      // Several AIs take no files: each file belongs to one message.
+                      ...(alsoAsked.length && !fileIds.length ? { alsoAgentIds: alsoAsked } : {}),
                       text,
                       fileIds,
                     });
@@ -212,9 +223,33 @@ export default function NewChatPage() {
                 throw e;
               }
             }}
+            onLater={
+              me && place
+                ? async (text, when) => {
+                    await api.createSchedule({
+                      as: { kind: 'human', id: me.id },
+                      project: place.projectId,
+                      ...(place.repository ? { repository: place.repository } : {}),
+                      ...(chosen ? { agentId: chosen.agentId } : {}),
+                      text,
+                      ...when,
+                    });
+                    setScheduled(true);
+                  }
+                : undefined
+            }
             commandsOf={(ais.find((a) => a.id === chosen?.agentId) ?? ais.find((a) => a.own))?.id}
             note={
-              place && readers(place.projectName, auth === 'required' && session?.role !== 'owner')
+              scheduled ? (
+                <>
+                  Scheduled. <Link href="/settings">See what is scheduled</Link>
+                </>
+              ) : alsoAsked.length ? (
+                'Each AI answers in its own chat and uses its own plan.'
+              ) : (
+                place &&
+                readers(place.projectName, auth === 'required' && session?.role !== 'owner')
+              )
             }
           >
             {!options.data && !options.error && (
@@ -252,6 +287,20 @@ export default function NewChatPage() {
                     setMode(undefined);
                   }}
                 />
+                {others.length > 0 && !sending && (
+                  <Choice
+                    label="Also ask"
+                    value={alsoAsked.join(',')}
+                    onChange={(e) => setAlso(e.target.value ? e.target.value.split(',') : [])}
+                  >
+                    <option value="">One AI</option>
+                    {alsoChoices(others).map((c) => (
+                      <option key={c.ids.join(',')} value={c.ids.join(',')}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </Choice>
+                )}
                 {!!modes?.modes.length && (
                   <Modes
                     modes={modes.modes}

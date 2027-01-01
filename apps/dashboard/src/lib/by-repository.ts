@@ -37,7 +37,8 @@ export const FEW = 5;
  * written to again (new work has no pull request yet).
  */
 export const isAway = (c: ChatListItem, open: string) =>
-  !!c.landed &&
+  // Or its person kept another chat of its set: it stays readable there.
+  (!!c.landed || c.kept === false) &&
   !waitsOnOthers(c, open) &&
   !c.pinned &&
   !c.unread &&

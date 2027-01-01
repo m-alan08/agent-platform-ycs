@@ -47,6 +47,11 @@ import type {
   StartChatReviewRequest,
   SendToChatRequest,
   StartChatRequest,
+  KeepChatRequest,
+  ScheduleList,
+  ChatSchedule,
+  CreateScheduleRequest,
+  UpdateScheduleRequest,
   StopChatRequest,
   GoBackRequest,
   ClaimRunRequest,
@@ -469,6 +474,17 @@ export class YcsClient {
   /** `as` is "human:<id>": the person whose AIs are asked for. */
   chatOptions = (as: string) => this.request<ChatOptions>('GET', `/chats/options${qs({ as })}`);
   startChat = (body: StartChatRequest) => this.request<ChatDetail>('POST', '/chats', body);
+  /** Of a set of chats that got the same first message: this one is kept. */
+  keepChat = (chatId: string, body: KeepChatRequest) =>
+    this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/keep`, body);
+  /** Scheduled chats: the caller's own messages that are sent later. `as` is "human:<id>". */
+  schedules = (as: string) => this.request<ScheduleList>('GET', `/schedules${qs({ as })}`);
+  createSchedule = (body: CreateScheduleRequest) =>
+    this.request<ChatSchedule>('POST', '/schedules', body);
+  updateSchedule = (scheduleId: string, body: UpdateScheduleRequest) =>
+    this.request<ChatSchedule>('PATCH', `/schedules/${enc(scheduleId)}`, body);
+  deleteSchedule = (scheduleId: string, as: string) =>
+    this.request<{ ok: true }>('DELETE', `/schedules/${enc(scheduleId)}${qs({ as })}`);
   sendToChat = (chatId: string, body: SendToChatRequest) =>
     this.request<ChatDetail>('POST', `/chats/${enc(chatId)}/messages`, body);
   /** (1.14.0) The answer being written; null when there is none. */
