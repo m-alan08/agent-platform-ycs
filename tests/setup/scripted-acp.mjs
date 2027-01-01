@@ -33,7 +33,9 @@ const options = [
 const mode = { id: read('settings', {}).mode ?? 'default', name: 'Default' };
 const modes = {
   currentModeId: mode.id,
-  availableModes: ['default', 'accept-edits', 'plan', 'auto'].map((id) => ({ id, name: id })),
+  availableModes: (read('settings', {}).modes ?? ['default', 'accept-edits', 'plan', 'auto']).map(
+    (id) => ({ id, name: id }),
+  ),
 };
 const commands = [
   { name: 'compact', description: 'Compress it', input: null },
@@ -145,6 +147,8 @@ createInterface({ input: process.stdin })
           });
         return opened(m.params.sessionId);
       case 'session/set_mode':
+        if (settings.refuses === m.params.modeId)
+          return send({ id: m.id, error: { code: -32602, message: 'Not available.' } });
         reply({});
         return send({
           method: 'session/update',

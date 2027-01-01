@@ -19,8 +19,17 @@ Update a line when it changes. Do not add duplicates.
 ## AIs
 - **Do not hand an AI a list of files it must not touch.** Chats got the files of all earlier chats and refused to edit. Fixed in 0.4.7: they are told as information only.
 - Claude's `-p` loads a project's hooks and connectors without asking.
+- Codex asks more than in its own app when a folder is passed as `untrusted` without an `approvalPolicy`: it then asks about almost every command. Since 0.180 it also answers most questions itself (`auto_review`) unless told `user`. A thread keeps the last mode it was told, so say all of it each time. (2027-01-01, tried with the real 0.180 and a stand-in for the model; its reviewer itself not tried.)
+- Claude's `-p` starts in "Ask before changes", while `claude` in a terminal starts in Auto (since 2.1.283) where nothing is set: that is why Agentycs asked more. It now starts as the terminal does, after one yes on the computer. Its `get_settings` line tells set from unset, but is not in Claude's documentation: without an answer it asks. Tried with the real 2.1.358 and a stand-in for the model, its own check in Auto not tried (2027-01-01).
+- Claude's `-p` leaves out what a repository's settings allow unless its folder was trusted in a terminal. Seen with the real program and a stand-in model, 2027-01-01.
+- Claude keeps "Always allow" for a command with the repository, so later chats there do not ask about it either. Seen with the real 2.1.358 and a stand-in model, 2027-01-01.
 - Codex: `exec` threads are hidden from its default lists, and a thread another server answers is reported as `interrupted`.
 - Grok: a refused question makes its tool fail. Never answer it with an error.
+- **Over the protocol Gemini and Grok do not say in which mode their person's own program begins.** `agy acp` says "default", but since 1.5.7 `agy` itself begins with "auto" (or `agentMode` of its settings): that is why Gemini asked most. Read from the makers' changelog and bug reports, tried with a stand-in only. Fixed 2027-01-01, not released yet.
+- Grok changes its permissions in the middle of an answer with `x.ai/yolo_mode_changed`. Tried with the real 1.0.122 before a stand-in for its model (2027-01-01).
+- Grok in "Auto-review" refuses by itself, a few times, what it would ask in its own app: it asks only clients it knows. Read in its source.
+- Grok whose plan is used up says `free-usage-exhausted` and ends at once. To `resource-exhausted: Too many requests` it tries once more after about 2 seconds and gives up. Then **we** wait 5 minutes and try again, as often as it takes (no limit, read in our code), and the chat said "Waiting for Grok to start": since 2027-01-01 it says when it tries again (not released yet). Tried with the real 1.0.122 before a stand-in for its model.
+- "Always allow" in Grok is kept for each worktree, so a new chat asks again. Grok writes it to its own folder: a new program and a new session in the same worktree do not ask, also when a teammate's AI wrote in the chat. Tried with the real 1.0.122 (2027-01-01), still open. `agy acp` offers only once.
 - Google refuses sign-in in windows inside apps. Always use the person's own browser.
 - Without internet the AIs' programs give misleading errors ("plan model not specified").
 

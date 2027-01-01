@@ -40,6 +40,7 @@ import { testCounts } from '../cli-parse';
 import { userFolder } from '../user-folder';
 import { AGENT_CONFIG } from './agent-config';
 import { ExecutorError, baseEnv } from './executor';
+import type { ProjectRules } from './own/program';
 
 export interface AllowedRepository {
   path: string;
@@ -723,6 +724,37 @@ export async function whatItBrings(
     .digest('hex')
     .slice(0, 32);
   return { hash, files: tree.map((t) => t.path) };
+}
+
+/**
+ * What its settings for Claude Code say, as of `ref`: a copy that an AI works in may say more by now.
+ * `startsAsking`: they turn Auto off, or start in another mode.
+ */
+export async function claudeSettingsOf(
+  entry: AllowedRepository,
+  ref: string,
+): Promise<{ rules?: ProjectRules; startsAsking?: true }> {
+  try {
+    const text = await git(['show', `${ref}:.claude/settings.json`], entry.path);
+    const all = JSON.parse(text) as { disableAutoMode?: unknown; permissions?: object };
+    const p = all.permissions as Record<string, unknown> | undefined;
+    const strings = (v: unknown) =>
+      Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    const rules: ProjectRules = {
+      allow: strings(p?.allow),
+      additionalDirectories: strings(p?.additionalDirectories),
+    };
+    const asks =
+      [all.disableAutoMode, p?.disableAutoMode].includes('disable') ||
+      // A repository cannot choose Auto, so that says nothing.
+      (p?.defaultMode !== undefined && p.defaultMode !== 'auto');
+    return {
+      ...(rules.allow.length || rules.additionalDirectories.length ? { rules } : {}),
+      ...(asks ? { startsAsking: true } : {}),
+    };
+  } catch {
+    return {}; // none, or none that can be read
+  }
 }
 
 /** A review or test checkout is exactly the commit: HEAD matches and nothing is modified, staged, untracked or ignored. */

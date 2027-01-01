@@ -3,7 +3,7 @@
 As of 2027-01-01. Check `git log` and the open pull requests before relying on it.
 
 ## State
-- Mac app: 0.4.10 is released (2027-01-01). It reads Gemini's five-hour limit, and reads what is used again after each answer.
+- Mac app: 0.4.10 is released (2027-01-01): it reads Gemini's five-hour limit, and reads what is used again after each answer. 0.4.11 asks only when the AI's own app would ([[Decisions]]), tried with stand-in AIs, not yet with real ones. `scripts/live-modes.ts` is there to try that with the real ones, in every mode; not run on a Mac yet. 0.4.9 and later find updates also where many share one address.
 - "Update" is tried on GitHub's Macs with every published app, also after "Later": `.github/workflows/updates.yml`.
 - Server and pages run on Railway.
 - Works: chats with Claude, ChatGPT, Gemini and Grok, handoff at a limit, team channels, overlap warnings, pull request on a click, dictation, self-update.
@@ -26,5 +26,6 @@ As of 2027-01-01. Check `git log` and the open pull requests before relying on i
 - Agents finishing whole objectives with real models after the changes of 2026-12-31; `pnpm eval` uses stand-ins.
 - The usage ring with real accounts: read on a Mac on 2027-01-01 from the real programs of Claude, ChatGPT (Codex), Gemini and Grok (free plan). Still from documentation and made-up samples only: ChatGPT's and Gemini's limits of single models, Grok's paid plans, and what Claude says about the five hours once they have reset. Not seen in a browser since the changes of 2027-01-01.
 - Cursor with a real account.
+- Grok beyond a few chats: its free plan ran out on 2027-01-01 after 4 of 42 cases.
 - Connecting the ChatGPT, claude.ai and Grok web apps to our server.
 - Full list: `docs/limitations.md`.

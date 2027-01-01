@@ -84,6 +84,7 @@ export const ChatStatus = z.object({
   state: ChatState,
   agentId: AgentId.nullable(),
   agentName: z.string().nullable(),
+  /** When it goes on by itself: at a limit, and (1.31.0) while `queued` after too many requests. */
   until: Timestamp.nullable(),
   /** Why, when it failed. */
   reason: z.string().nullable(),

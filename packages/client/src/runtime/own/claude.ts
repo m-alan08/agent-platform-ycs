@@ -3,10 +3,11 @@
  * questions, which are answered in the chat. The program is the maker's, unchanged, and talks over its
  * documented lines (`--output-format stream-json`).
  */
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import type {
   AgentSetup,
   AskAnswer,
@@ -38,6 +39,8 @@ const MODES = [
   { id: 'auto', name: 'Auto', unasked: true },
   { id: 'bypassPermissions', name: 'Bypass permissions', unasked: true },
 ];
+/** Not one to choose, in Claude Code neither. Listed when its person's settings start it in this. */
+const DONT_ASK = { id: 'dontAsk', name: 'Don’t ask, deny' };
 const isUnasked = (mode: string) => !!MODES.find((m) => m.id === mode)?.unasked;
 
 type Act = PartOf<'tool'>['act'];
@@ -439,23 +442,44 @@ interface Asked {
 const YES: AskOption = { id: 'yes', label: 'Allow once', kind: 'yes' };
 const NO: AskOption = { id: 'no', label: 'Deny', kind: 'no' };
 const REFUSED = 'The person does not want this.';
+const MAX_LABEL = 300;
 
-/** What "always" would mean, as the program offers it. */
+/**
+ * An answer that also changes the mode. The server keeps it for the chat, as Claude Code does for its
+ * session: otherwise the next message would begin in the mode from before.
+ */
+const toModeId = (mode: string) => `mode:${mode}`;
+
+const foldersOf = (s: Json) => (Array.isArray(s.directories) ? s.directories.map(str) : []);
+
+/** What "always" would mean, as the program offers it: all of it, for all of it is what it takes. */
 function alwaysText(suggestions: Json[]): string {
-  const s = suggestions[0]!;
-  if (s.type === 'setMode')
-    return s.mode === 'acceptEdits'
-      ? 'Allow all edits in this session'
-      : `Switch to ${str(s.mode)}`;
-  if (s.type === 'addDirectories') return 'Always allow this folder in this session';
-  const rules = list(s.rules).map((r) =>
-    str(r.ruleContent) ? `${str(r.toolName)}: ${str(r.ruleContent)}` : str(r.toolName),
+  const mode = suggestions.find((s) => s.type === 'setMode');
+  const folders = suggestions.flatMap((s) => (s.type === 'addDirectories' ? foldersOf(s) : []));
+  const rules = suggestions.flatMap((s) =>
+    list(s.rules).map((r) =>
+      str(r.ruleContent) ? `${str(r.toolName)}: ${str(r.ruleContent)}` : str(r.toolName),
+    ),
   );
-  const where = s.destination === 'session' ? ' in this session' : '';
-  return `Always allow ${rules.join(', ') || 'this'}${where}`.slice(0, 300);
+  if (mode) {
+    const what =
+      mode.mode === 'acceptEdits'
+        ? 'Allow all edits in this session'
+        : `Switch to ${str(mode.mode)}`;
+    return [what, ...(folders.length ? [`also in ${folders.join(', ')}`] : []), ...rules].join(
+      ', ',
+    );
+  }
+  const where = suggestions.every((s) => s.destination === 'session') ? ' in this session' : '';
+  return `Always allow ${[...rules, ...folders].join(', ') || 'this'}${where}`;
 }
 
-export function askOf(id: string, r: Json): Asked | null {
+/** `unasked`: modes that ask nothing may be offered. `before`: the mode that planning began in. */
+export function askOf(
+  id: string,
+  r: Json,
+  o: { unasked?: boolean; before?: string | undefined } = {},
+): Asked | null {
   const input = obj(r.input);
   if (r.subtype === 'elicitation') {
     const fields = Object.entries(obj(obj(r.requested_schema).properties));
@@ -560,7 +584,15 @@ export function askOf(id: string, r: Json): Asked | null {
       }),
     };
   }
-  if (name === 'ExitPlanMode')
+  if (name === 'ExitPlanMode') {
+    // As Claude Code offers them: back to what asks nothing, where the person had or may have that.
+    const loose = !o.unasked
+      ? undefined
+      : o.before === 'bypassPermissions'
+        ? { mode: o.before, label: 'Yes, and bypass permissions' }
+        : o.before === 'auto' || r.auto_mode_offered === true
+          ? { mode: 'auto', label: 'Yes, and use auto mode' }
+          : undefined;
     return {
       part: {
         id,
@@ -568,8 +600,11 @@ export function askOf(id: string, r: Json): Asked | null {
         title: 'Go ahead with this plan?',
         detail: str(input.plan),
         options: [
-          { id: 'edits', label: 'Yes, and accept edits', kind: 'yes' },
-          { id: 'yes', label: 'Yes, and ask before edits', kind: 'yes' },
+          ...(loose
+            ? [{ id: toModeId(loose.mode), label: loose.label, kind: 'yes' as const }]
+            : []),
+          { id: toModeId('acceptEdits'), label: 'Yes, and accept edits', kind: 'yes' },
+          { id: toModeId('default'), label: 'Yes, and ask before edits', kind: 'yes' },
           { id: 'no', label: 'Keep planning', kind: 'no' },
         ],
       },
@@ -585,14 +620,19 @@ export function askOf(id: string, r: Json): Asked | null {
               updatedPermissions: [
                 {
                   type: 'setMode',
-                  mode: a.option === 'edits' ? 'acceptEdits' : 'default',
+                  mode: str(a.option).replace(/^mode:/, ''),
                   destination: 'session',
                 },
               ],
             },
     };
+  }
   const { title, input: text } = describeTool(name, input);
-  const suggestions = list(r.permission_suggestions);
+  const suggestions = list(r.permission_suggestions).filter(
+    (s) => s.type !== 'setMode' || o.unasked || !isUnasked(str(s.mode)),
+  );
+  const mode = str(suggestions.find((s) => s.type === 'setMode')?.mode);
+  const always = suggestions.length ? alwaysText(suggestions) : '';
   const change =
     name === 'Write'
       ? str(input.content)
@@ -613,11 +653,20 @@ export function askOf(id: string, r: Json): Asked | null {
       ...(str(r.agent_id) ? {} : {}),
       about: 'tool',
       title: str(r.title) || `${str(r.display_name) || name}: ${title}`,
-      detail: [change ?? text ?? title, ...(why ? [why] : [])].filter(Boolean).join('\n\n'),
+      // All that "always" takes in must be there to read.
+      detail: [change ?? text ?? title, why, always.length > MAX_LABEL ? always : '']
+        .filter(Boolean)
+        .join('\n\n'),
       options: [
         YES,
-        ...(suggestions.length
-          ? [{ id: 'always', label: alwaysText(suggestions), kind: 'always' as const }]
+        ...(always
+          ? [
+              {
+                id: mode ? toModeId(mode) : 'always',
+                label: always.length > MAX_LABEL ? `${always.slice(0, MAX_LABEL - 1)}…` : always,
+                kind: 'always' as const,
+              },
+            ]
           : []),
         NO,
       ],
@@ -628,18 +677,98 @@ export function askOf(id: string, r: Json): Asked | null {
         : {
             behavior: 'allow',
             updatedInput: input,
-            ...(a.option === 'always' ? { updatedPermissions: suggestions.slice(0, 1) } : {}),
+            ...(a.option && a.option !== YES.id ? { updatedPermissions: suggestions } : {}),
           },
   };
 }
 
-function setupFrom(r: Json, mode?: string): AgentSetup {
+/** Only these tools name files, and a rule of theirs with one slash means the project's own folder. */
+const FILE_RULE = /^(Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep)\(\/(?!\/)/;
+
+/**
+ * Claude Code leaves out what a repository allows until its person trusts the folder in a terminal, and
+ * nobody works there in a copy of ours. They trusted it here, so it is given along.
+ */
+function rulesFor({ rules, workdir }: Pick<OwnInput, 'rules' | 'workdir'>): {
+  allow: string[];
+  folders: string[];
+} {
+  let dir = workdir;
+  try {
+    dir = realpathSync(workdir);
+  } catch {
+    // As it is.
+  }
+  return {
+    allow: (rules?.allow ?? []).map((r) => r.replace(FILE_RULE, `$1(/${dir}/`)),
+    folders: (rules?.additionalDirectories ?? []).map((d) =>
+      d.startsWith('~/') ? d : resolve(dir, d),
+    ),
+  };
+}
+
+/** Everything that can read, change or send something, for when it cannot be said more exactly. */
+const ANY_ACT = [
+  ...['Bash', 'PowerShell', 'Read', 'Edit', 'Write', 'NotebookEdit'],
+  ...['WebFetch', 'WebSearch', 'Skill', 'mcp__*'],
+];
+
+/**
+ * What must be asked about again when words of somebody else's AI are in the chat: what the settings of
+ * this project allow for its person alone. Claude Code writes their "always" there. To ask beats to
+ * allow, and to deny beats both, so the rest of that file holds on. From its answer to `get_settings`.
+ */
+function toAskAgain(r: Json, workdir: string): string[] | null {
+  if (!Array.isArray(r.sources)) return null;
+  const of = (source: string, key: string) =>
+    list(r.sources)
+      .filter((s) => s.source === source)
+      .flatMap((s) => {
+        const v = obj(obj(s.settings).permissions)[key];
+        return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+      });
+  const everywhere = new Set(['userSettings', 'policySettings'].flatMap((s) => of(s, 'allow')));
+  const { allow, folders } = rulesFor({
+    workdir,
+    rules: {
+      allow: of('localSettings', 'allow').filter(
+        (x) => !everywhere.has(x) && !/^mcp__agentycs(__|$)/.test(x),
+      ),
+      additionalDirectories: of('localSettings', 'additionalDirectories'),
+    },
+  });
+  const within = (d: string) => `${d.startsWith('/') ? `/${d}` : d}/**`.replace(/\/+\*\*$/, '/**');
+  return [
+    ...allow,
+    ...folders.flatMap((d) => [`Read(${within(d)})`, `Edit(${within(d)})`]),
+    // In "Accept edits" a command may change files there as well, and no rule names a folder for that.
+    ...(folders.length ? ['Bash', 'PowerShell'] : []),
+  ];
+}
+
+/** What a person allowed for the rest of a session, for the next program that goes on with it. */
+function grantsOf(updates: Json[]): { allow: string[]; folders: string[] } {
+  const mine = updates.filter((u) => u.destination === 'session');
+  return {
+    allow: mine
+      .filter((u) => u.type === 'addRules' && u.behavior === 'allow')
+      .flatMap((u) => list(u.rules))
+      .map((r) =>
+        str(r.ruleContent) ? `${str(r.toolName)}(${str(r.ruleContent)})` : str(r.toolName),
+      ),
+    folders: mine.flatMap((u) => (u.type === 'addDirectories' ? foldersOf(u) : [])),
+  };
+}
+
+function setupFrom(r: Json): AgentSetup {
+  const mode = str(r.current_permission_mode);
   return {
     own: true,
-    modes: MODES.filter((m) => m.id !== 'auto' || list(r.models).some((x) => x.supportsAutoMode)),
-    ...(mode || str(r.current_permission_mode)
-      ? { mode: mode || str(r.current_permission_mode) }
-      : {}),
+    modes: [
+      ...MODES.filter((m) => m.id !== 'auto' || list(r.models).some((x) => x.supportsAutoMode)),
+      ...(mode === DONT_ASK.id ? [DONT_ASK] : []),
+    ],
+    ...(mode ? { mode } : {}),
     commands: list(r.commands)
       .filter((c) => str(c.name))
       .slice(0, 2000)
@@ -651,23 +780,74 @@ function setupFrom(r: Json, mode?: string): AgentSetup {
   };
 }
 
+/** From this version on, `claude` in a terminal starts in Auto where no settings say how. */
+const AUTO_SINCE = [2, 1, 283];
+function startsInAuto(version: string): boolean {
+  const v = /^(\d+)\.(\d+)\.(\d+)/.exec(version)?.slice(1).map(Number);
+  if (!v) return false;
+  const i = v.findIndex((n, i) => n !== AUTO_SINCE[i]);
+  return i < 0 || v[i]! > AUTO_SINCE[i]!;
+}
+
+/**
+ * Whether its settings leave the start to Claude Code. From its own answer to `get_settings`, which has
+ * every file, also an organization's. A repository cannot choose Auto: that counts as nothing. Its
+ * choice to bypass is not followed either, but then Claude Code asks.
+ */
+function leavesStart(r: Json): boolean {
+  if (!Array.isArray(r.sources)) return false;
+  const sources = list(r.sources);
+  const modeOf = (s: unknown) => obj(obj(s).permissions).defaultMode;
+  const isOff = (s: unknown) =>
+    [obj(s).disableAutoMode, obj(obj(s).permissions).disableAutoMode].includes('disable');
+  if ([r.effective, ...sources.map((s) => s.settings)].some(isOff)) return false;
+  const set = sources.filter((s) => modeOf(s.settings) !== undefined);
+  if (!set.length) return modeOf(r.effective) === undefined;
+  return set.every(
+    (s) =>
+      ['projectSettings', 'localSettings'].includes(str(s.source)) && modeOf(s.settings) === 'auto',
+  );
+}
+
 /** It says itself when it is done, also with what came back from helpers after its answer. */
 const SAYS_IDLE = { CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1' };
 const LINES = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
 
 /** After the end of an answer, for what it was told and did not read. */
 const UNREAD_MS = 5_000;
+/** So long it may take to find out where it starts. */
+const START_MS = 5_000;
+/** So many sessions keep what was allowed for them. */
+const MAX_GRANTED = 200;
 
 export class OwnClaude implements OwnProgram {
   readonly takesMore = true;
   private waiting = new WarmPrograms();
   /** This version does not know everything that we ask for. */
   private plain = false;
+  /** The mode that its person's settings start it in. */
+  private starts: string | undefined;
+  /** By session. Its program ends when it has nothing to do, and the person should not notice. */
+  private granted = new Map<string, Json[]>();
   constructor(private bin: () => string) {}
 
   close = () => this.waiting.close();
 
+  /** One before 2.1.296 does not say it in its first answer. */
+  private version = (said: unknown): Promise<string> =>
+    str(said)
+      ? Promise.resolve(str(said))
+      : new Promise((done) => {
+          execFile(this.bin(), ['--version'], { timeout: 5_000 }, (e, out) => done(e ? '' : out));
+        });
+
+  /**
+   * In which mode a chat starts, as `claude` in a terminal would. With `-p` it says "default" whether
+   * somebody set that or nobody did. Whether Auto works here, only trying it says.
+   */
   async setup(signal: AbortSignal): Promise<AgentSetup | null> {
+    let read: AgentSetup | null = null;
+    let old = false;
     const p = new LineProgram(this.bin(), ['-p', ...LINES], { cwd: tmpdir(), own: true });
     try {
       const r = await p.talk<AgentSetup | null>(
@@ -678,14 +858,31 @@ export class OwnClaude implements OwnProgram {
             request_id: 'setup',
             request: { subtype: 'initialize' },
           }),
-        (m) =>
-          m.type === 'control_response' && obj(m.response).request_id === 'setup'
-            ? obj(m.response).subtype === 'success'
-              ? setupFrom(obj(obj(m.response).response))
-              : null
-            : undefined,
+        (m, send) => {
+          if (m.type !== 'control_response') return undefined;
+          const { request_id: id, subtype, response } = obj(m.response);
+          const ok = subtype === 'success';
+          const ask = (request_id: string, request: Json) =>
+            send({ type: 'control_request', request_id, request });
+          if (id === 'setup') {
+            if (!ok) return null;
+            read = setupFrom(obj(response));
+            if (read.mode !== 'default') return read;
+            void this.version(obj(response).claude_code_version).then((v) => {
+              old = !startsInAuto(v);
+              ask('settings', { subtype: 'get_settings' });
+            });
+          } else if (id === 'settings') {
+            if (old || !ok || !leavesStart(obj(response))) return read;
+            ask('auto', { subtype: 'set_permission_mode', mode: 'auto' });
+          } else if (id === 'auto') return ok ? { ...read!, mode: 'auto' } : read;
+          return undefined;
+        },
       );
-      return 'value' in r ? r.value : null;
+      // Also when it did not answer the rest.
+      const s = 'value' in r ? r.value : (read as AgentSetup | null);
+      if (s) this.starts = s.mode;
+      return s;
     } finally {
       await p.stop();
     }
@@ -724,16 +921,32 @@ export class OwnClaude implements OwnProgram {
       'mcp__agentycs',
       ...(i.about ? ['--append-system-prompt', i.about] : []),
       ...i.readDirs.flatMap((d) => ['--add-dir', d]),
-      ...(i.trusted ? ['--settings', '{"enableAllProjectMcpServers":true}'] : []),
       ...(i.unasked ? ['--allow-dangerously-skip-permissions'] : []),
       ...(i.model ? ['--model', i.model] : []),
       ...(i.effort && !this.plain ? ['--effort', i.effort] : []),
     ];
   }
 
-  async answer(input: OwnInput): Promise<{ provider: string; session?: string }> {
+  /** As settings of this one start, in one piece: the program takes the last of several. */
+  private settings(i: OwnInput, granted: Json[] = [], ask: string[] = []): string[] {
+    const ours = rulesFor(i);
+    const more = grantsOf(granted);
+    const allow = [...ours.allow, ...more.allow];
+    const additionalDirectories = [...ours.folders, ...more.folders];
+    const settings = {
+      ...(i.trusted ? { enableAllProjectMcpServers: true } : {}),
+      ...(allow.length || additionalDirectories.length || ask.length
+        ? { permissions: { allow, additionalDirectories, ...(ask.length ? { ask } : {}) } }
+        : {}),
+    };
+    return Object.keys(settings).length ? ['--settings', JSON.stringify(settings)] : [];
+  }
+
+  /** `asksAll`: what the project allows could not be told apart, so it asks about everything. */
+  async answer(input: OwnInput, asksAll = false): Promise<{ provider: string; session?: string }> {
     const args = this.args(input);
-    const key = JSON.stringify([args, input.workdir]);
+    const key = JSON.stringify([args, this.settings(input), input.workdir, !!input.others]);
+    const granted = input.session && !input.others ? this.granted.get(input.session) : undefined;
     const warm = {
       chatId: input.chatId,
       ...(input.session && input.stays && !input.beside ? { after: input.session } : {}),
@@ -751,6 +964,7 @@ export class OwnClaude implements OwnProgram {
         this.bin(),
         [
           ...args,
+          ...this.settings(input, granted, asksAll ? ANY_ACT : []),
           ...(input.session ? ['--resume', input.session] : []),
           ...(input.session && input.beside ? ['--fork-session'] : []),
         ],
@@ -770,18 +984,37 @@ export class OwnClaude implements OwnProgram {
     let stopTimer: ReturnType<typeof setTimeout> | undefined;
     const ended = new AbortController();
     let send: Send = () => {};
-    const control = (request: Json) =>
-      send({ type: 'control_request', request_id: randomUUID(), request });
+    const control = (request: Json) => {
+      const id = randomUUID();
+      send({ type: 'control_request', request_id: id, request });
+      return id;
+    };
+    /** The one it is in, as it says. */
     let mode: string | undefined;
+    /** The last one that was not planning. */
+    let before: string | undefined;
+    let chosen = input.mode;
+    const switching = new Set<string>();
+    const setMode = (m: string) =>
+      switching.add(control({ subtype: 'set_permission_mode', mode: m }));
+    const isHeld = (m: string) => isUnasked(m) && !input.unasked;
+    const sayHeld = () =>
+      reader.notice(
+        input.others
+          ? 'A teammate’s AI wrote in this chat, so this answer asks first.'
+          : 'That mode is not allowed on this computer yet.',
+        'info',
+      );
+    const isIn = (m: string) => {
+      mode = m;
+      if (m !== 'plan') before = m;
+    };
     /** Only what the person allowed on this computer, whoever asks for it. */
     const toMode = (m: string) => {
-      if (isUnasked(m) && !input.unasked) {
-        reader.notice('That mode is not allowed on this computer yet.', 'info');
-        return;
-      }
-      control({ subtype: 'set_permission_mode', mode: m });
+      if (isHeld(m)) return sayHeld();
+      setMode(m);
     };
-    input.onMode((m) => begun && toMode(m));
+    input.onMode((m) => (begun ? toMode(m) : void (chosen = m)));
     /** What it was told during the answer and has not read yet, by the id of the line. */
     const told = new Map<string, () => void>();
     let closed = false;
@@ -806,7 +1039,7 @@ export class OwnClaude implements OwnProgram {
     const asked = (m: Json) => {
       const id = str(m.request_id);
       const r = obj(m.request);
-      const a = askOf(id, r);
+      const a = askOf(id, r, { unasked: input.unasked, before });
       const respond = (response: Json) => send({ type: 'control_response', response });
       if (!a)
         return respond({
@@ -818,17 +1051,77 @@ export class OwnClaude implements OwnProgram {
         if (!answer) return; // withdrawn, or it is over
         const response = a.reply(answer);
         if (response.behavior === 'deny') reader.deny(str(r.tool_use_id));
+        const given = list(response.updatedPermissions);
+        if (session && given.length) {
+          this.granted.set(session, [...(this.granted.get(session) ?? []), ...given]);
+          if (this.granted.size > MAX_GRANTED)
+            this.granted.delete(this.granted.keys().next().value!);
+        }
         respond({ subtype: 'success', request_id: id, response });
+      });
+    };
+
+    /** Which session of this chat started in Auto by itself: it goes on so. Any other one asks. */
+    const startFile = join(input.scratch, 'started-in-auto.json');
+    let startedInAuto = false;
+    const didStartInAuto = () => {
+      try {
+        return JSON.parse(readFileSync(startFile, 'utf8')) === input.session;
+      } catch {
+        return false;
+      }
+    };
+    const keepStart = () => {
+      if (startedInAuto && session)
+        writeFileSync(startFile, JSON.stringify(session), { mode: 0o600 });
+    };
+    let setup: AgentSetup | undefined;
+    let startTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Where it starts is known, or will not be. */
+    const ready = () => {
+      if (begun || stopping) return;
+      clearTimeout(startTimer);
+      if (setup) {
+        const { mode: now, ...rest } = setup;
+        const shown = this.starts ?? now;
+        input.onSetup({ ...rest, ...(shown ? { mode: shown } : {}) });
+      }
+      begin();
+    };
+    let notHeld = false;
+    /** With others' words in it nothing begins before what the project allows asks again. */
+    const holdBack = () => {
+      if (asksAll) return ready();
+      startTimer = setTimeout(cannotHold, START_MS);
+      send({ type: 'control_request', request_id: 'local', request: { subtype: 'get_settings' } });
+    };
+    const cannotHold = () => {
+      if (begun) return;
+      notHeld = true;
+      ended.abort();
+    };
+    /** As `claude` in a terminal: in Auto, when neither the person nor any settings say how. */
+    const findStart = async (said: unknown) => {
+      if (known || chosen || mode !== 'default') return ready();
+      if (!input.unasked || input.startsAsking) return ready();
+      if (input.session && !didStartInAuto()) return ready();
+      startTimer = setTimeout(ready, START_MS);
+      if (!startsInAuto(await this.version(said))) return ready();
+      send({
+        type: 'control_request',
+        request_id: 'settings',
+        request: { subtype: 'get_settings' },
       });
     };
 
     const begin = () => {
       begun = true;
       // A mode of the settings that asks nothing is held back like a chosen one.
-      const wanted = input.mode ?? mode;
-      const next = wanted && isUnasked(wanted) && !input.unasked ? 'default' : wanted;
-      if (next && next !== mode) control({ subtype: 'set_permission_mode', mode: next });
-      mode = next;
+      const wanted = chosen ?? mode;
+      const next = wanted && isHeld(wanted) ? 'default' : wanted;
+      if (chosen && next !== chosen) sayHeld();
+      if (next && next !== mode) setMode(next);
+      if (next) isIn(next);
       send({
         type: 'user',
         uuid: mine,
@@ -850,18 +1143,63 @@ export class OwnClaude implements OwnProgram {
       (m) => {
         if (m.type === 'control_response') {
           const res = obj(m.response);
-          if (res.request_id !== 'setup' || begun) return undefined;
-          if (res.subtype === 'success') {
-            const s = setupFrom(obj(res.response));
-            mode = s.mode;
-            input.onSetup(s);
+          if (switching.delete(str(res.request_id)) && res.subtype === 'error')
+            reader.notice(str(res.error) || 'The mode was not changed', 'info');
+          if (begun) return undefined;
+          const ok = res.subtype === 'success';
+          if (res.request_id === 'setup') {
+            if (!ok) return void (input.others ? holdBack() : ready());
+            setup = setupFrom(obj(res.response));
+            const now = setup.mode;
+            if (now) isIn(now);
+            // One that goes on is in the mode of its chat. That is not where a new chat starts.
+            // Nor is "default" news, when it starts in Auto by itself.
+            if (now && !known && !input.session && (now !== 'default' || this.starts !== 'auto'))
+              this.starts = now;
+            if (input.others) holdBack();
+            else void findStart(obj(res.response).claude_code_version);
+          } else if (res.request_id === 'local') {
+            const ask = ok ? toAskAgain(obj(res.response), input.workdir) : null;
+            if (!ask) cannotHold();
+            else if (!ask.length) ready();
+            else
+              send({
+                type: 'control_request',
+                request_id: 'held',
+                request: { subtype: 'apply_flag_settings', settings: { permissions: { ask } } },
+              });
+          } else if (res.request_id === 'held') {
+            if (ok) ready();
+            else cannotHold();
+          } else if (res.request_id === 'settings') {
+            // Chosen in the meantime: that counts.
+            if (!ok || chosen || !leavesStart(obj(res.response))) return void ready();
+            send({
+              type: 'control_request',
+              request_id: 'start',
+              request: { subtype: 'set_permission_mode', mode: 'auto' },
+            });
+          } else if (res.request_id === 'start') {
+            // Refused for this model, or for now: then it asks, and that needs no word.
+            if (ok) {
+              isIn('auto');
+              startedInAuto = true;
+              keepStart();
+              if (!input.session) this.starts = 'auto';
+            }
+            ready();
           }
-          begin();
           return undefined;
         }
         if (typeof m.session_id === 'string' && m.session_id && m.session_id !== session) {
           session = m.session_id;
           input.onSession(session);
+          keepStart();
+        }
+        if (m.type === 'system' && str(m.permissionMode)) {
+          isIn(str(m.permissionMode));
+          // An older one does not say at its start that its settings let it ask nothing.
+          if (isHeld(str(m.permissionMode))) setMode('default');
         }
         if (m.type === 'control_request') return void asked(m);
         if (m.type === 'control_cancel_request') return void input.book.withdraw(str(m.request_id));
@@ -911,6 +1249,7 @@ export class OwnClaude implements OwnProgram {
     input.signal.removeEventListener('abort', stop);
     clearTimeout(stopTimer);
     clearTimeout(unread);
+    clearTimeout(startTimer);
     result = result as Json | null;
     const failed = async (text: string): Promise<never> => {
       await program.stop();
@@ -930,12 +1269,16 @@ export class OwnClaude implements OwnProgram {
       await program.stop();
       throw new ExecutorError('cancelled', 'cancelled');
     }
+    if (notHeld) {
+      await program.stop();
+      return this.answer(input, true);
+    }
     if (('value' in r || gaveUp) && result && !result.is_error) {
       // The answer of a command, such as /usage, is only here.
       if (!reader.said && str(result.result).trim())
         input.book.set({ id: 'result', kind: 'text', text: str(result.result) });
-      // Its own app must find it free.
-      if (input.theirs || gaveUp) await program.stop();
+      // Its own app must find it free. And what was allowed in it with others' words ends with it.
+      if (input.theirs || input.others || gaveUp) await program.stop();
       else await this.waiting.keep(input.chatId, key, session ?? '', program, true);
       return { provider: 'claude-own', ...(session ? { session } : {}) };
     }

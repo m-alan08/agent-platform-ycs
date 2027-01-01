@@ -86,6 +86,7 @@ Stated plainly so nobody mistakes intent for capability.
 - Claude calls the format of its files internal. If a new version changes it, the Connect page asks for an update.
 - What was changed in the person's own folder is not handed to the next AI when one takes over.
 - "Open in" opens ChatGPT and Claude. For Gemini and Grok it copies a command, because they have no window.
+- "Always allow" in Grok holds in that chat's folder also after a teammate's AI wrote there: Grok keeps it in its own files.
 
 ## The app compared with the makers' own (1.22.0)
 
