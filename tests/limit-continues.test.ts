@@ -37,6 +37,7 @@ const g = (cwd: string, ...args: string[]) =>
 
 const START = Date.parse('2026-12-23T09:00:00Z');
 const HOUR = 3_600_000;
+const MINUTE = 60_000;
 
 async function setup(ais: string[] = ['Claude', 'Codex']) {
   let t = START;
@@ -122,6 +123,7 @@ const limit = (hours: number) => ({
   message: 'usage limit reached',
   retryAfterSeconds: hours * 3600,
 });
+const minutes = (n: number) => ({ ...limit(0), retryAfterSeconds: n * 60 });
 const unknown = { error: 'usage_limit' as const, message: 'usage limit reached' };
 
 describe('when every AI is at its limit', () => {
@@ -150,6 +152,78 @@ describe('when every AI is at its limit', () => {
     // Only the person's own message was ever answered.
     expect((await x.runs()).every((r) => r.ownerId === x.adam.id)).toBe(true);
   });
+
+  // A wait of minutes keeps its AI (see `usageFromRun`): nobody else takes the chat, whoever is back first.
+  it('names the AI that keeps it for a wait of minutes, though another one is back sooner', async () => {
+    const x = await setup();
+    await x.client.reportUsage(x.codex.id, { limited: true, resetsAt: x.at(7 * MINUTE) });
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    await x.answer(x.claude.id, minutes(14));
+
+    const waiting = await x.status(chat.id);
+    expect(waiting).toMatchObject({ state: 'limited', agentName: 'Claude' });
+    expect(waiting.continues).toEqual({
+      agentId: x.claude.id,
+      agentName: 'Claude',
+      at: waiting.until,
+      tries: 0,
+    });
+    expect(Date.parse(waiting.until!)).toBeGreaterThan(START + 14 * MINUTE);
+
+    // The other one is back: it has nothing to do here, as the chat said.
+    x.advance(7 * MINUTE);
+    expect(await x.answer(x.codex.id, { ok: { reply: 'Not mine.' } })).toBeNull();
+    expect(await x.status(chat.id)).toMatchObject({ state: 'limited', agentName: 'Claude' });
+
+    x.advance(8 * MINUTE);
+    await x.answer(x.claude.id, { ok: { reply: 'Here.' } });
+    const d = await x.client.getChat(chat.id);
+    expect(d.entries.map((e) => e.type)).toEqual(['message', 'answer']);
+    expect(d.entries.at(-1)).toMatchObject({ agentName: 'Claude', text: 'Here.' });
+    expect(d.chat.status.continues).toBeUndefined();
+  });
+
+  it('names the AI that keeps it for a wait of minutes when the other one is back much later', async () => {
+    const x = await setup();
+    await x.client.reportUsage(x.codex.id, { limited: true, resetsAt: x.at(2 * HOUR) });
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    await x.answer(x.claude.id, minutes(14));
+    const waiting = await x.status(chat.id);
+    expect(waiting.until).not.toBeNull();
+    expect(waiting.continues).toMatchObject({ agentId: x.claude.id, at: waiting.until });
+  });
+
+  it('names the other AI when that one is back in minutes and its own wait is long', async () => {
+    const x = await setup();
+    await x.client.reportUsage(x.codex.id, { limited: true, resetsAt: x.at(7 * MINUTE) });
+    const { chat } = await x.start('Go', { agentId: x.claude.id });
+    await x.answer(x.claude.id, limit(4));
+    expect((await x.status(chat.id)).continues).toMatchObject({
+      agentId: x.codex.id,
+      at: x.at(7 * MINUTE),
+    });
+    x.advance(7 * MINUTE);
+    await x.answer(x.codex.id, { ok: { reply: 'Here.' } });
+    const d = await x.client.getChat(chat.id);
+    expect(d.entries.map((e) => e.type)).toEqual(['message', 'switch', 'answer']);
+    expect(d.entries.at(-1)).toMatchObject({ agentName: 'Codex', text: 'Here.' });
+  });
+
+  it.each([
+    ['long', limit(4)],
+    ['of minutes', minutes(14)],
+  ])(
+    'names the one whose reset is known when nobody knows the other one’s (its wait is %s)',
+    async (_, refusal) => {
+      const x = await setup();
+      await x.client.reportUsage(x.codex.id, { limited: true });
+      const { chat } = await x.start('Go', { agentId: x.claude.id });
+      await x.answer(x.claude.id, refusal);
+      const waiting = await x.status(chat.id);
+      expect(waiting.until).not.toBeNull();
+      expect(waiting.continues).toMatchObject({ agentId: x.claude.id, at: waiting.until });
+    },
+  );
 
   it('names no time that nobody knows', async () => {
     const x = await setup();
