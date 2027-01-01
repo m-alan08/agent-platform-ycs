@@ -982,6 +982,87 @@ describe.each(['gemini', 'grok'] as const)('the session of %s', (app) => {
     expect(x.said().slice(2)).toEqual(['Three', 'whole: Four']);
   });
 
+  const loose = app === 'grok' ? 'always-approve' : 'auto';
+  /** What a prompt runs with: the last that the program was told before it. */
+  const modeOf = (x: ReturnType<typeof scripted>, n = -1) => {
+    let mode = '';
+    const all: string[] = [];
+    for (const { method, params: p } of x.log())
+      if (method === 'session/prompt') all.push(mode);
+      else if (app === 'gemini') {
+        if (/^session\/(new|resume)$/.test(method ?? '')) mode = 'default';
+        if (method === 'session/set_mode') mode = p.modeId as string;
+      } else if (/^session\/(new|resume)$/.test(method ?? '')) {
+        const meta = p._meta as { yoloMode?: boolean } | undefined;
+        mode = meta ? (meta.yoloMode ? loose : 'default') : 'its settings';
+      } else if (method === '_x.ai/yolo_mode_changed') mode = p.yolo_mode ? loose : 'default';
+    return all.at(n);
+  };
+
+  it('asks when that was chosen before the message went out', async () => {
+    const x = scripted(app, []);
+    // As the answer passes on what came before the program could be told.
+    const atOnce = { onMode: (f: (m: string) => void) => f('default') };
+    let pick = (_: string) => {};
+    const later = {
+      onMode: (f: (m: string) => void) => void (pick = f),
+      onSession: () => pick('default'),
+    };
+    await x.say('One', { mode: loose, unasked: true, ...atOnce }).done;
+    expect(modeOf(x)).toBe('default');
+    x.forget();
+    await x.say('Two', { mode: loose, unasked: true, ...later }).done;
+    expect(modeOf(x)).toBe('default');
+    // Also when its session is gone, and it begins anew.
+    await x.say('Three', { mode: loose, unasked: true, session: 'ses-9', ...atOnce }).done;
+    expect([x.said().at(-1), modeOf(x)]).toEqual(['whole: Three', 'default']);
+    // The other way round it needs the same yes as ever.
+    const held = x.say('Four', { mode: 'default', onMode: (f) => f(loose) });
+    await held.done;
+    expect(modeOf(x)).toBe('default');
+    expect(of(held.parts(), 'notice').map((p) => p.text)).toEqual([
+      'That mode is not allowed on this computer yet.',
+    ]);
+  });
+
+  it('ends in the mode that was chosen last', async () => {
+    const x = scripted(app, [[chunk('message', 'I wait.'), ['hang']]]);
+    const a = x.say('Go', { mode: 'default', unasked: true });
+    await until(() => a.parts().length);
+    for (const m of ['plan', loose, 'plan', 'default']) a.mode(m);
+    await until(() => x.calls('session/set_mode').at(-1)?.modeId === 'default');
+    a.stop();
+    await expect(a.done).rejects.toMatchObject({ kind: 'cancelled' });
+  });
+
+  it('does not wait with what was allowed when somebody else’s words come', async () => {
+    const x = scripted(app, []);
+    await x.say('One', { mode: 'default' }).done;
+    await x.say('Two', { mode: 'default', others: true }).done;
+    expect(x.starts()).toBe(2);
+    await x.say('Three', { mode: 'default' }).done;
+    expect(x.starts()).toBe(3);
+  });
+
+  it('goes on in the mode in which it began, when nobody chose one', async () => {
+    const x = scripted(app, []);
+    if (app === 'grok') put(join(x.root, '.grok/config.toml'), '[ui]\nyolo = true\n');
+    const unasked = app === 'grok' ? 'its settings' : loose;
+    await x.say('One').done;
+    await x.say('Two', { unasked: true }).done;
+    await x.say('Three', { unasked: true, stays: false }).done;
+    expect([0, 1, 2].map((n) => modeOf(x, n))).toEqual(['default', 'default', 'default']);
+    x.forget();
+    await x.say('Four', { unasked: true }).done;
+    const starts = x.starts();
+    await x.say('Five', { unasked: true }).done;
+    expect(x.starts()).toBe(starts);
+    // As after a new start of the worker.
+    await x.own.close();
+    await x.say('Six', { unasked: true, stays: false }).done;
+    expect([3, 4, 5].map((n) => modeOf(x, n))).toEqual([unasked, unasked, unasked]);
+  });
+
   it('is not shown again when the program repeats it', async () => {
     const x = scripted(app, [], { loads: true });
     await x.say('One').done;
@@ -1272,6 +1353,17 @@ describe.each(['gemini', 'grok'] as const)('the real program of %s', (app) => {
         mid.mode('always-approve');
         await mid.done;
         expect(existsSync(join(x.workdir, 'mid'))).toBe(true);
+        // Before the message: it asks.
+        for (const f of ['e1', 'e2', 'e3']) {
+          x.forget();
+          const early = x.say(
+            use('run_terminal_command', { command: `echo x > ${f}`, description: 'Write' }),
+            { ...more, unasked: true, mode: 'always-approve', onMode: (m) => m('default') },
+          );
+          early.answer((await early.ask()).id, { option: 'reject-once' });
+          await early.done;
+          expect(existsSync(join(x.workdir, f))).toBe(false);
+        }
 
         // A plan that is used up ends it at once. Asked too often, it tries once more by itself.
         x.forget();

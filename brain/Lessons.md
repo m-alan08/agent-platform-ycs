@@ -28,7 +28,7 @@ Update a line when it changes. Do not add duplicates.
 - Grok changes its permissions in the middle of an answer with `x.ai/yolo_mode_changed`. Tried with the real 1.0.122 before a stand-in for its model (2027-01-01).
 - Grok in "Auto-review" refuses by itself, a few times, what it would ask in its own app: it asks only clients it knows. Read in its source.
 - Grok whose plan is used up says `free-usage-exhausted` and ends at once. To `resource-exhausted: Too many requests` it tries once more after about 2 seconds and gives up. Then **we** wait 5 minutes and try again, as often as it takes (no limit, read in our code), and the chat said "Waiting for Grok to start": since 2027-01-01 it says when it tries again (not released yet). Tried with the real 1.0.122 before a stand-in for its model.
-- "Always allow" in Grok is kept for each worktree, so a new chat asks again. `agy acp` offers only once.
+- "Always allow" in Grok is kept for each worktree, so a new chat asks again. Grok writes it to its own folder: a new program and a new session in the same worktree do not ask, also when a teammate's AI wrote in the chat. Tried with the real 1.0.122 (2027-01-01), still open. `agy acp` offers only once.
 - Google refuses sign-in in windows inside apps. Always use the person's own browser.
 - Without internet the AIs' programs give misleading errors ("plan model not specified").
 

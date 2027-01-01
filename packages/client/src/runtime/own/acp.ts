@@ -2,7 +2,7 @@
  * (1.19.0) Gemini's and Grok's own programs as their person has them: with their settings, skills,
  * connectors and sign-in, over the Agent Client Protocol. acp.ts has the same programs locked in.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type AgentCommand, type AgentMode, type AgentSetup, ModeId, ModelId } from '@ycs/protocol';
@@ -360,12 +360,32 @@ export class OwnAcp implements OwnProgram {
     if (SWITCHES.test(text) && !i.unasked) throw new ExecutorError('forbidden', NOT_ALLOWED);
   }
 
-  /** What Grok is told when a session opens, since it cannot change that later. */
+  /** The session of this chat that began by itself in a mode that asks nothing, and that mode. */
+  private startFile = (i: OwnInput) => join(i.scratch, 'started-unasked.json');
+  private keepStart(i: OwnInput, session: string, mode: string) {
+    mkdirSync(i.scratch, { recursive: true, mode: 0o700 });
+    writeFileSync(this.startFile(i), JSON.stringify([session, mode]), { mode: 0o600 });
+  }
+  /** Whether it goes on in `mode`, which asks nothing, without anybody choosing that: only if it began so. */
+  private beganIn(i: OwnInput, mode: string): boolean {
+    if (!i.session) return true;
+    try {
+      const [session, began] = JSON.parse(readFileSync(this.startFile(i), 'utf8')) as unknown[];
+      return session === i.session && began === mode;
+    } catch {
+      return false;
+    }
+  }
+
+  /** What Grok is told when a session opens. Later only `GROK_CHANGED` changes it. */
   private grokAsks(i: OwnInput): object {
     if (i.unasked && i.mode === 'always-approve') return { yoloMode: true };
     if (i.unasked && i.mode === 'auto') return { autoMode: true };
-    // What its settings say, if the person allowed that here.
-    return i.unasked && !i.mode ? {} : { yoloMode: false, autoMode: false };
+    // What its settings say, if the person allowed that here and an earlier session began so.
+    const begins = i.mode ? undefined : this.begins([]);
+    return i.unasked && begins && (!isLooseGrok(begins) || this.beganIn(i, begins))
+      ? {}
+      : { yoloMode: false, autoMode: false };
   }
 
   async answer(input: OwnInput): Promise<{ provider: string; session?: string }> {
@@ -384,7 +404,8 @@ export class OwnAcp implements OwnProgram {
           : {};
     const key = JSON.stringify([
       [input.workdir, input.readDirs, input.tools, input.trusted, input.unasked],
-      [input.model, input.effort, meta],
+      // What its person allowed for a session does not hold for somebody else's words.
+      [input.model, input.effort, meta, !!input.others],
     ]);
     const known = await this.waiting.take(
       {
@@ -466,12 +487,37 @@ export class OwnAcp implements OwnProgram {
         for (const [askId, { once }] of [...asks])
           if (once) input.book.answer({ n: 0, kind: 'answer', askId, answer: { option: once } });
     };
+    /** One after the other, so that the last one holds. Before the message `steps` does it. */
+    const wants: string[] = [];
+    let changing = false;
+    const change = async (o: Open) => {
+      if (changing) return;
+      changing = true;
+      for (let id = wants.shift(); id !== undefined; id = wants.shift())
+        try {
+          await toMode(o, id);
+        } catch (e) {
+          // Nothing is begun in a mode that asks less than the one that was chosen.
+          if (!asked && !o.setup.modes.find((m) => m.id === id)?.unasked) throw e;
+          reader?.notice(`It stays in its mode: ${(e as Error).message}`, 'info');
+        }
+      changing = false;
+    };
+    /** All that was chosen, for the case that it has to begin anew. */
+    const chosen: string[] = [];
     input.onMode((id) => {
-      if (!open || !asked) return;
-      void toMode(open, id).catch((e: Error) =>
-        reader?.notice(`It stays in its mode: ${e.message}`, 'info'),
-      );
+      chosen.push(id);
+      wants.push(id);
+      if (open && asked) void change(open);
     });
+    const again = (i: OwnInput) =>
+      this.answer({
+        ...i,
+        onMode: (f) => {
+          input.onMode(f);
+          for (const id of chosen) f(id);
+        },
+      });
 
     const question = (m: Json) => {
       const params = obj(m.params);
@@ -609,7 +655,9 @@ export class OwnAcp implements OwnProgram {
         reader.notice(`${this.kind.name} has no mode "${input.mode}" here.`, 'info');
       // agy says "default" of every session that it was not told another mode of.
       const now = o.mode === 'default' ? undefined : o.mode;
-      const wanted = has ? input.mode : (now ?? o.setup.mode ?? o.mode);
+      const begins =
+        isLoose(o.setup.mode) && !this.beganIn(input, o.setup.mode!) ? undefined : o.setup.mode;
+      const wanted = has ? input.mode : (now ?? begins ?? o.mode);
       // Not known is not good enough either.
       const held = !input.unasked && (isLoose(wanted) || (!wanted && this.app === 'gemini'));
       const next =
@@ -620,7 +668,7 @@ export class OwnAcp implements OwnProgram {
             : wanted;
       if (held && has) reader.notice(HELD, 'info');
       if (this.app === 'grok') {
-        const by = has ? input.mode : o.setup.mode;
+        const by = has ? input.mode : begins;
         grants = input.unasked && by && isLoose(by) ? by : 'default';
       }
       if (next && next !== o.mode)
@@ -632,6 +680,9 @@ export class OwnAcp implements OwnProgram {
           if (!isLoose(next) || !o.mode || isLoose(o.mode)) throw e;
           if (has) reader.notice(`It stays in its mode: ${(e as Error).message}`, 'info');
         }
+      const startsIn = this.app === 'grok' ? grants : o.mode;
+      if (!has && input.unasked && startsIn && startsIn === begins && isLoose(startsIn))
+        this.keepStart(input, o.sessionId, startsIn);
       tell(o);
 
       if (this.app === 'grok') {
@@ -643,6 +694,8 @@ export class OwnAcp implements OwnProgram {
           this.told.set(o.sessionId, input.about);
         }
       }
+      // Chosen while it started. Nothing may come between the last of it and the message.
+      await change(o);
       if (stopping) return 'cancelled';
       asked = true;
       let why = await say(o, text);
@@ -676,7 +729,7 @@ export class OwnAcp implements OwnProgram {
       if (!(e instanceof Refused)) throw e;
       if (e.lost) {
         const { session: _gone, ...anew } = input;
-        return this.answer(anew);
+        return again(anew);
       }
       throw toExecutorError(e.failed, !!input.model);
     }
@@ -709,7 +762,7 @@ export class OwnAcp implements OwnProgram {
     if (!('value' in r) && r.why === 'timeout')
       throw new ExecutorError('error', 'nobody answered for a day');
     // It died while it waited: nobody needs to notice.
-    if (known && !heard) return this.answer(input);
+    if (known && !heard) return again(input);
     if (program.error)
       throw new ExecutorError(
         program.error.code === 'ENOENT' ? 'unavailable' : 'error',
