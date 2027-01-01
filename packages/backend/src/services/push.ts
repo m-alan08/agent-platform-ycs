@@ -100,3 +100,11 @@ export const subscriptionsOf = (ctx: Ctx, developerId: string, workspaceId: stri
 /** The push service said that this browser is not subscribed any more. */
 export const forgetSubscription = (ctx: Ctx, endpoint: string) =>
   void ctx.db.run('DELETE FROM push_subscriptions WHERE endpoint = ?', endpoint);
+
+/** They left the organization: nothing of it is told to their browsers any more. */
+export const forgetPerson = (ctx: Ctx, developerId: string, workspaceId: string | null) =>
+  void ctx.db.run(
+    'DELETE FROM push_subscriptions WHERE developer_id = ? AND workspace_id IS ?',
+    developerId,
+    workspaceId,
+  );

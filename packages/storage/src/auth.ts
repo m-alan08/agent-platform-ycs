@@ -280,6 +280,12 @@ export function removeMember(
         workspaceId,
         developerId,
       );
+    // Nothing of this organization is told to their browsers any more.
+    db.run(
+      'DELETE FROM push_subscriptions WHERE developer_id = ? AND workspace_id = ?',
+      developerId,
+      workspaceId,
+    );
     db.run(
       'UPDATE workspace_members SET manager_id = NULL WHERE workspace_id = ? AND manager_id = ?',
       workspaceId,
