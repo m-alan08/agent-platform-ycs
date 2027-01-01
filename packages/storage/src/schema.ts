@@ -1025,4 +1025,17 @@ export const MIGRATIONS: string[] = [
     PRIMARY KEY (chat_id, message_id)
   );
   `,
+  // What an open pull request of a chat needs, in other people's words (the output of checks, review
+  // comments): only for the chat's own AI. `asked`: how often the server asked that AI by itself;
+  // `asked_for`: the state it was last asked about, by anyone, so that nothing is asked twice.
+  `
+  CREATE TABLE pull_request_needs (
+    chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    asked INTEGER NOT NULL DEFAULT 0,
+    asked_for TEXT,
+    doc TEXT NOT NULL,
+    PRIMARY KEY (chat_id, number)
+  );
+  `,
 ];

@@ -621,6 +621,7 @@ function Entry({
     branch ? (
       <BranchChanges
         {...{ chatId: chat.id, changes, draft, branch, me, ...look }}
+        keepGreen={chat.keepGreen}
         onChange={onBranch}
       />
     ) : (

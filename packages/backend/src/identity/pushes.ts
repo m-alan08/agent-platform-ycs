@@ -7,6 +7,7 @@ import {
   type Run,
   CloneTokenRequest,
   filesLike,
+  FixPullRequestRequest,
   OpenPullRequestRequest,
   PushTokenRequest,
 } from '@ycs/protocol';
@@ -22,16 +23,19 @@ import {
 } from '@ycs/storage';
 import type { ModuleDeps } from '../module';
 import { chatRecord, chatRunsNow, ownChat } from '../services/chats';
+import { pullRequestBody } from '../services/pull-request-body';
+import { fixByPerson, keepGreen, saveNeeds, shownNeeds } from '../services/pull-request-needs';
 import {
   baseOnGithub,
   branchToOpen,
   pushFailed,
   pushRow,
+  savedPull,
   savePullRequest,
 } from '../services/pushes';
 import { assertOwnerLook } from '../services/rules';
 import { getRunRecord, held } from '../services/runs';
-import { type Github, type OpenedRepository, GithubError } from './github';
+import { type Github, type GithubPullRequest, type OpenedRepository, GithubError } from './github';
 import { identityOf } from './service';
 
 /** How often one chat may ask GitHub about its pull request. */
@@ -63,7 +67,9 @@ function openRepository(ctx: Ctx, github: Github, projectId: string): Promise<Op
   });
 }
 
-export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void {
+export function pushRoutes({ ctx, route, me, opts }: ModuleDeps, github: Github): void {
+  /** Where answers may be started at all. Elsewhere nothing is asked of an AI by the server. */
+  const runsOn = opts.managedRuns === 'on';
   const open = (projectId: string) => openRepository(ctx, github, projectId);
   /** A project on GitHub is one repository, and others may have been added to it by hand. */
   const isOnGithub = (projectId: string, repository: string | undefined) =>
@@ -219,7 +225,10 @@ export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void
         .openPullRequest(repo, {
           head: b.name,
           title: c.title,
-          body: `Asked for by @${login} in Agentycs.`,
+          body: pullRequestBody(ctx, c, chatRunsNow(ctx, c), {
+            ...{ login, branch: b.name, commit: b.commit },
+            everyoneReads: !repo.private,
+          }),
         })
         .catch((e: unknown) => {
           if (e instanceof GithubError && e.status === 403)
@@ -250,21 +259,101 @@ export function pushRoutes({ ctx, route, me }: ModuleDeps, github: Github): void
     if (saved && saved.state !== 'merged' && !asked.has(c.id)) {
       asked.set(c.id, now);
       try {
-        const now = await github.pullRequest(await open(c.projectId), saved.number);
-        save(ctx, c.id, name, now, saved.number);
+        await look(
+          ctx,
+          github,
+          await open(c.projectId),
+          { chat: c.id, name },
+          saved.number,
+          runsOn,
+        );
       } catch (e) {
         if (!(e instanceof GithubError)) throw e; // what is known stays on the screen
       }
     }
     return { ok: true };
   });
+
+  /** Its person has the chat's AI fix what the pull request needs. Nothing is merged or approved. */
+  route('POST', '/chats/:chatId/pull-request/fix', ({ params, body }) => {
+    const { as } = FixPullRequestRequest.parse(body);
+    assertActor(ctx, as);
+    const c = ownChat(ctx, params.chatId!, as);
+    if (!runsOn) throw conflict('Answers are switched off on this server.');
+    return ctx.db.tx(() => {
+      const { name } = branchToOpen(ctx, chatRunsNow(ctx, c));
+      fixByPerson(ctx, c, savedPull(ctx, c.id, name));
+      return { ok: true };
+    });
+  });
 }
+
+/**
+ * Asks GitHub about one pull request and keeps the answer: its state, and for an open one its
+ * checks, the review comments without an answer, and whether it conflicts. Then, where the chat's
+ * person switched that on, the chat's AI is asked to fix it.
+ */
+async function look(
+  ctx: Ctx,
+  github: Github,
+  repo: OpenedRepository,
+  at: { chat: string; name: string },
+  number: number,
+  runsOn: boolean,
+): Promise<void> {
+  const now = await github.pullRequest(repo, number);
+  const was = savedPull(ctx, at.chat, at.name);
+  // What was known of this commit stays until GitHub says otherwise.
+  const known = was?.commit === now.commit ? was : undefined;
+  let { checks, comments } = known ?? {};
+  if (now.state === 'open') {
+    const owner = ctx.db.get<{ owner_id: string }>(
+      'SELECT owner_id FROM chats WHERE id = ?',
+      at.chat,
+    );
+    const login = owner && identityOf(ctx, owner.owner_id)?.login;
+    try {
+      const needs = await github.needsOf(repo, number, now.commit, login ? [login] : []);
+      // Deleted while GitHub was asked.
+      if (github.stopping || !ctx.db.get('SELECT 1 AS x FROM chats WHERE id = ?', at.chat)) return;
+      saveNeeds(ctx, at.chat, number, needs);
+      ({ checks, comments } = shownNeeds(needs));
+    } catch (e) {
+      if (!(e instanceof GithubError)) throw e;
+    }
+  }
+  if (github.stopping) return;
+  const { conflicts: _conflicts, ...pr } = now;
+  const open = now.state === 'open';
+  const next = {
+    ...pr,
+    ...(open && checks ? { checks } : {}),
+    ...(open && comments ? { comments } : {}),
+    ...(open && (now.conflicts ?? known?.conflicts) ? { conflicts: true } : {}),
+  };
+  save(ctx, at.chat, at.name, next, number);
+  const saved = savedPull(ctx, at.chat, at.name);
+  // Only for the pull request that GitHub was asked about, and only the chat's newest changes.
+  if (runsOn && saved?.number === number && isNewest(ctx, at)) keepGreen(ctx, at.chat, saved);
+}
+
+/** Whether this branch has the newest changes of its chat. An older version's is left alone. */
+const isNewest = (ctx: Ctx, at: { chat: string; name: string }) =>
+  ctx.db.get<{ branch: string }>(
+    'SELECT branch FROM run_pushes WHERE chat_id = ? ORDER BY rowid DESC LIMIT 1',
+    at.chat,
+  )?.branch === at.name;
 
 /**
  * (1.23.0) What became of open pull requests, also of chats that nobody looks at. The one that was
  * asked about longest ago first, so that a great many of them each have their turn.
  */
-export async function checkPullRequests(ctx: Ctx, github: Github, turn: Map<string, number>) {
+export async function checkPullRequests(
+  ctx: Ctx,
+  github: Github,
+  turn: Map<string, number>,
+  runsOn = false,
+) {
   const open = ctx.db
     .all<{ chat: string; name: string; project: string; pr: string }>(
       `SELECT b.chat_id AS chat, b.name, c.project_id AS project, b.pull_request AS pr
@@ -285,8 +374,7 @@ export async function checkPullRequests(ctx: Ctx, github: Github, turn: Map<stri
       try {
         if (!repos.has(r.project)) repos.set(r.project, openRepository(ctx, github, r.project));
         const { number } = JSON.parse(r.pr) as { number: number };
-        const now = await github.pullRequest(await repos.get(r.project)!, number);
-        if (!github.stopping) save(ctx, r.chat, r.name, now, number);
+        await look(ctx, github, await repos.get(r.project)!, r, number, runsOn);
         silent = 0;
       } catch (e) {
         if (!(e instanceof GithubError || e instanceof AppError)) throw e;
@@ -301,6 +389,7 @@ const save = (
   ctx: Ctx,
   chatId: string,
   name: string,
-  { commit, ...pr }: Awaited<ReturnType<Github['pullRequest']>>,
+  { commit, conflicts, ...pr }: GithubPullRequest,
   asked?: number,
-) => savePullRequest(ctx, chatId, name, pr, commit, asked);
+) =>
+  savePullRequest(ctx, chatId, name, { ...pr, ...(conflicts ? { conflicts } : {}) }, commit, asked);

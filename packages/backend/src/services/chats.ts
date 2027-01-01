@@ -20,6 +20,7 @@ import {
   type ChatFile,
   CHATS_PAGE,
   type ChatListItem,
+  type ChatPullRequest,
   type ChatPerson,
   type ChatLive,
   type ChatOptions,
@@ -106,7 +107,7 @@ import {
 import { MERGED, type Meeting, meetingsOf, noteWork } from './overlaps';
 import { aiOfPlace, isShown } from './channel-ais';
 import { answerPause, isPaused, letGo, pauseOf, pauseOver, reportWork, runEnded } from './pauses';
-import { branchOfVersion, handedBase } from './pushes';
+import { branchOfVersion, handedBase, needsSomething, shownPullRequest } from './pushes';
 import {
   type Question,
   askedAt,
@@ -415,15 +416,16 @@ function waitsForOf(ctx: Ctx, c: Chat): Pick<ChatListItem, 'waitsFor'> {
 }
 
 /** The pull request of its newest changes is merged or closed. Work since then has a new branch. */
-function landedOf(ctx: Ctx, c: Chat): { landed?: 'merged' | 'closed' } {
+function landedOf(ctx: Ctx, c: Chat): Pick<ChatListItem, 'landed' | 'pullRequest'> {
   const row = ctx.db.get<{ pr: string | null }>(
     `SELECT b.pull_request AS pr FROM run_pushes p
      JOIN chat_branches b ON b.chat_id = p.chat_id AND b.name = p.branch
      WHERE p.chat_id = ? ORDER BY p.rowid DESC LIMIT 1`,
     c.id,
   );
-  const state = row?.pr ? (JSON.parse(row.pr) as { state?: string }).state : undefined;
-  return state === 'merged' || state === 'closed' ? { landed: state } : {};
+  const pr = row?.pr ? (JSON.parse(row.pr) as ChatPullRequest) : undefined;
+  if (pr?.state === 'open' && needsSomething(pr)) return { pullRequest: shownPullRequest(pr) };
+  return pr?.state === 'merged' || pr?.state === 'closed' ? { landed: pr.state } : {};
 }
 
 /** Whether the caller is the person whose chat it is. Without sign-in the server cannot tell. */
@@ -2366,6 +2368,19 @@ export function takeNext(ctx: Ctx, id: string, as: ActorRef): NextMessage {
   });
 }
 
+/**
+ * A message in its owner's name that they did not type: what their pull request needs, by their click
+ * or because they switched that on. False: an answer is under way (or, with `idle`, waits for
+ * something), so nothing was sent.
+ */
+export function sayForOwner(ctx: Ctx, c: Chat, text: string, idle: boolean): boolean {
+  const last = latestRun(ctx, c);
+  if (last && (isUnderWay(ctx, last) || (idle && last.status === 'paused'))) return false;
+  const safe = redactSecrets(text).text.slice(0, MAX_CHAT_TEXT);
+  say(ctx, c, SendToChatRequest.parse({ as: { kind: 'human', id: c.ownerId }, text: safe }));
+  return true;
+}
+
 /** The answer has ended: what its person wrote meanwhile is sent now. */
 export function sendNext(ctx: Ctx, chatId: string | undefined): void {
   const kept = chatId && nextOf(ctx, chatId);
@@ -2436,10 +2451,15 @@ export function updateChat(ctx: Ctx, id: string, input: unknown): ChatListItem {
   const req = UpdateChatRequest.parse(input);
   return ctx.db.tx(() => {
     assertActor(ctx, req.as);
-    const { pinned: was, ...c } = ownChat(ctx, id, req.as);
+    const { pinned: was, keepGreen: kept, ...c } = ownChat(ctx, id, req.as);
     const pinned = req.pinned ?? was;
+    const keepGreen = req.keepGreen ?? kept;
     const title = req.title?.replace(/\s+/g, ' ').slice(0, 200).trim() ?? c.title;
-    const next: Chat = { ...c, title, ...(pinned ? { pinned } : {}) };
+    const next: Chat = {
+      ...{ ...c, title },
+      ...(pinned ? { pinned } : {}),
+      ...(keepGreen ? { keepGreen } : {}),
+    };
     // The work underneath has the same name, in the lists of tasks.
     if (title !== c.title) updateTask(ctx, c.taskId, { as: req.as, title });
     else ctx.emit('task.updated', c.projectId, c.taskId);

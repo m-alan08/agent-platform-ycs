@@ -2,7 +2,7 @@
  * What waits for the person among their own chats, for the top of the sidebar: each chat once, the
  * most pressing first. What goes on by itself (working, waiting for a limit) is not here.
  */
-import type { ChatListItem, PartOf } from '@ycs/protocol';
+import type { ChatListItem, ChatPullRequest, PartOf } from '@ycs/protocol';
 import { api } from './api';
 
 export type Why =
@@ -16,12 +16,14 @@ export type Why =
    */
   | 'blocked'
   | 'failed'
+  /** Its pull request has failing checks, review comments without an answer, or a conflict. */
+  | 'pr'
   /** A teammate's AI wrote, answered, or works on the same thing. */
   | 'news'
   /** Its answer came while the person looked elsewhere. */
   | 'ready';
 
-const ORDER: Why[] = ['asks', 'paused', 'blocked', 'failed', 'news', 'ready'];
+const ORDER: Why[] = ['asks', 'paused', 'blocked', 'failed', 'pr', 'news', 'ready'];
 
 export function whyOf(c: ChatListItem, finished: ReadonlySet<string>): Why | null {
   const s = c.status;
@@ -29,10 +31,41 @@ export function whyOf(c: ChatListItem, finished: ReadonlySet<string>): Why | nul
   if (s.paused) return 'paused';
   if (s.computer === 'signed_out' || s.state === 'unavailable') return 'blocked';
   if (s.state === 'failed' || s.computer === 'failed') return 'failed';
+  // Not while its AI is at it already, or waits for something itself.
+  if (c.pullRequest && (s.state === 'done' || s.state === 'stopped') && prNeeds(c.pullRequest))
+    return 'pr';
   if (c.unread) return 'news';
   // An answer that is there while a teammate has the next step is not the person's turn.
   return finished.has(c.id) && s.state === 'done' && !c.waitsFor ? 'ready' : null;
 }
+
+const few = (names: string[]) =>
+  names.slice(0, 2).join(', ') + (names.length > 2 ? ` and ${names.length - 2} more` : '');
+
+/** What an open pull request waits for, in a few words. Null: nothing, as far as GitHub said. */
+export function prNeeds(pr: ChatPullRequest): string | null {
+  if (pr.state !== 'open') return null;
+  const failing = pr.checks?.state === 'failing' ? pr.checks.failing : null;
+  const all = [
+    failing && (failing.length ? `Checks fail: ${few(failing)}` : 'Checks fail'),
+    pr.comments
+      ? pr.comments === 1
+        ? '1 review comment'
+        : `${pr.comments} review comments`
+      : null,
+    pr.conflicts ? 'Conflicts' : null,
+  ].filter(Boolean);
+  return all.length ? all.join(' · ') : null;
+}
+
+/** How it stands, also when it needs nobody. Null: GitHub said nothing of its checks. */
+export const prLine = (pr: ChatPullRequest): string | null =>
+  prNeeds(pr) ??
+  (pr.state !== 'open' || !pr.checks
+    ? null
+    : pr.checks.state === 'running'
+      ? 'Checks running'
+      : 'Checks pass');
 
 export const needsOf = (chats: ChatListItem[], me: string, finished: ReadonlySet<string>) =>
   chats
@@ -49,6 +82,7 @@ export const WHY: Record<Why, string | null> = {
   paused: null,
   blocked: null, // the chat's own sentence
   failed: 'Could not answer',
+  pr: null, // what its pull request needs
   news: 'News from a teammate’s AI',
   ready: 'Answer ready',
 };
