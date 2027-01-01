@@ -254,6 +254,58 @@ describe('a chat’s branch', () => {
     expect(ex.calls[0]?.prompt).not.toContain('not on this computer');
     expect(g(cloud.clone, 'log', '--branches', '--format=%h', '--', 'port.txt')).not.toBe('');
   });
+  it('handed to a teammate: their chat begins on it, without their AI fetching anything', async () => {
+    const w = await world();
+    const mac = await w.computer('mac');
+    const his = await w.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    const from = `agentycs/${his.chat.id.toLowerCase()}`;
+    gh.allow(w.repo, 'maya', 'push');
+    const hers = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
+    const maya = new YcsClient({ baseUrl: s.url, token: hers.token! });
+    const developer = (await maya.me()).developer!;
+    const as = { kind: 'human' as const, id: developer.id };
+    const bot = await w.computer('bot', { me: maya, developer, token: hers.token! });
+    const given = await w.me.handOverChat(his.chat.id, { as: w.as, to: developer.id });
+    expect(given.branch).toBe(from);
+    // He goes on in his own chat afterwards: what she gets is what there was when he gave it.
+    await w.me.sendToChat(his.chat.id, { as: w.as, text: 'And z' });
+    await mac.work([write('z.txt', 'z\n')]);
+    const taken = await maya.takeHandover(given.id, { as });
+    const ex = await bot.work([write('c.txt', 'c\n')]);
+    expect(ex.calls[0]?.prompt).toContain('the working copy begins with them');
+    const mine = `agentycs/${taken.chatId!.toLowerCase()}`;
+    expect((await maya.getChat(taken.chatId!)).branch).toMatchObject({
+      name: mine,
+      state: 'pushed',
+    });
+    expect(w.files(mine)).toEqual(['a.txt', 'b.txt', 'c.txt']);
+    // Her answer shows her own change only, and his branch is as he left it.
+    const answer = answers((await maya.getChat(taken.chatId!)).entries).at(-1)!;
+    expect(answer).toMatchObject({ changes: { files: 1 } });
+    expect(w.files(from)).toEqual(['a.txt', 'b.txt', 'z.txt']);
+    // Her next answer goes on from her own.
+    await maya.sendToChat(taken.chatId!, { as, text: 'Now d' });
+    await bot.work([write('d.txt', 'd\n')]);
+    expect(w.files(mine)).toEqual(['a.txt', 'b.txt', 'c.txt', 'd.txt']);
+  });
+  it('handed to a teammate, and the branch is deleted since: their chat begins anew', async () => {
+    const w = await world();
+    const mac = await w.computer('mac');
+    const his = await w.start('Add b', mac.id);
+    await mac.work([write('b.txt', 'b\n')]);
+    gh.allow(w.repo, 'maya', 'push');
+    const hers = await signIn(s.url.replace(/\/v1$/, ''), 'maya');
+    const maya = new YcsClient({ baseUrl: s.url, token: hers.token! });
+    const developer = (await maya.me()).developer!;
+    const as = { kind: 'human' as const, id: developer.id };
+    const bot = await w.computer('bot', { me: maya, developer, token: hers.token! });
+    const given = await w.me.handOverChat(his.chat.id, { as: w.as, to: developer.id });
+    g(w.repo.dir!, 'branch', '-D', given.branch!);
+    const taken = await maya.takeHandover(given.id, { as });
+    await bot.work([write('c.txt', 'c\n')]);
+    expect(w.files(`agentycs/${taken.chatId!.toLowerCase()}`)).toEqual(['a.txt', 'c.txt']);
+  });
   it('E36: that is gone: the other computer begins again, and says so', async () => {
     const x = await world();
     const mac = await x.computer('mac');

@@ -58,15 +58,17 @@ const IN_HAND = "('assigned','in_progress','blocked')";
 const running = (ctx: Ctx, windows: UsageWindow[] | undefined) =>
   windows?.filter((w) => w.resetsAt && Date.parse(w.resetsAt) > ctx.now().getTime()) ?? [];
 
-/** The state now: a limit whose window has passed no longer counts, the other windows still do. */
+/**
+ * The state now: a limit whose window has passed no longer counts, the other windows still do. The
+ * window itself stays as it was read, with its time: whoever shows it says that it has reset.
+ */
 export function effectiveUsage(ctx: Ctx, u: AgentUsage): AgentUsage {
   const end = u.resetsAt
     ? Date.parse(u.resetsAt)
     : Date.parse(u.reportedAt) + USAGE_ASSUMED_WINDOW_MS;
   if (u.state === 'ok' || ctx.now().getTime() < end) return u;
-  const windows = running(ctx, u.windows);
-  const now = usageStateOf({ windows });
-  return { ...u, windows, ...now, since: now.state === 'ok' ? null : u.since };
+  const now = usageStateOf({ windows: running(ctx, u.windows) });
+  return { ...u, ...now, since: now.state === 'ok' ? null : u.since };
 }
 
 /** The agent's latest known usage; null when nothing was ever reported. */
@@ -277,17 +279,16 @@ const unknownUsage = (ctx: Ctx, agentId: string, source: AgentUsage['source']): 
 });
 
 function saveUsage(ctx: Ctx, agentId: string, before: AgentUsage | null, req: Report): AgentUsage {
-  // A report may know only some of the windows, or none.
+  // A report may know only some of the windows, or none. One that it does not name stays as it was
+  // read, also after its reset, so that it can be shown as reset. It counts only while it runs.
   const known = req.windows ?? [];
-  const windows = [
-    ...known,
-    ...(req.windows || req.usedPercent === undefined ? running(ctx, before?.windows) : []).filter(
-      (w) => !known.some((x) => x.kind === w.kind),
-    ),
-  ];
+  const kept = (req.windows || req.usedPercent === undefined ? (before?.windows ?? []) : []).filter(
+    (w) => w.resetsAt && !known.some((x) => x.kind === w.kind),
+  );
+  const windows = [...known, ...kept];
   const { state, usedPercent, resetsAt } = usageStateOf({
     ...req,
-    windows,
+    windows: [...known, ...running(ctx, kept)],
     // With windows this is the reset of the fullest, which need not be the one that ends the work.
     resetsAt: known.length ? null : req.resetsAt,
   });

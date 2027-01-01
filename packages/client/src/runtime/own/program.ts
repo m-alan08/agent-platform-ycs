@@ -3,6 +3,12 @@ import type { AgentSetup } from '@ycs/protocol';
 import type { UsageReading } from '../usage';
 import type { PartBook } from './book';
 
+/** Of the settings that a repository brings for Claude Code. */
+export interface ProjectRules {
+  allow: string[];
+  additionalDirectories: string[];
+}
+
 export interface OwnInput {
   chatId: string;
   /** For the session that is there. */
@@ -28,6 +34,12 @@ export interface OwnInput {
   unasked: boolean;
   /** The person trusts what this repository brings, such as its connectors. */
   trusted: boolean;
+  /** What this repository allows and its person trusts, as it was when they said so. */
+  rules?: ProjectRules;
+  /** Its settings are hidden, and they want another start than Auto: then it asks. */
+  startsAsking?: boolean;
+  /** Somebody else's words are in it: only what its person allowed for everything holds. */
+  others?: boolean;
   tools: { url: string; key: string };
   /** What lies here in the end, the person gets with the answer. */
   out?: string;

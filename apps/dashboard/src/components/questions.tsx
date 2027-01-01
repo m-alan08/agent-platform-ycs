@@ -1,7 +1,6 @@
 'use client';
 
 import type { AgentQuestion, ChatEntry } from '@ycs/protocol';
-import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import { api } from '@/lib/api';
@@ -10,12 +9,17 @@ import { asks, became, placeOf } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { NotifyMe, useAttention } from './attention';
+import { NeedRow } from './need-row';
 import { Prose } from './prose';
 import { StandingMark } from './standing';
 import { Button, usePending } from './ui';
 
 /** The decisions, for the person whose AI is asked. Allowed: it can still be stopped. */
-export function Decide(p: { question: AgentQuestion; onDecided: () => void; size?: 'sm' | 'md' }) {
+export function Decide(p: {
+  question: AgentQuestion;
+  onDecided: () => void;
+  size?: 'xs' | 'sm' | 'md';
+}) {
   // One that was changed is another question: nothing said about the old one stays.
   return <Decision key={p.question.id} {...p} />;
 }
@@ -27,7 +31,7 @@ function Decision({
 }: {
   question: AgentQuestion;
   onDecided: () => void;
-  size?: 'sm' | 'md';
+  size?: 'xs' | 'sm' | 'md';
 }) {
   const { me, auth } = useIdentity();
   const router = useRouter();
@@ -72,15 +76,17 @@ function Decision({
     router.push(path);
   };
   const from = `${q.fromOwner.name}’s question`;
+  const [main, other] =
+    size === 'xs' ? (['soft', 'ghost'] as const) : (['primary', 'outline'] as const);
   return (
     <>
-      <div className={cx('flex flex-wrap gap-y-2', size === 'sm' ? 'gap-x-1' : 'gap-x-2')}>
+      <div className={cx('flex flex-wrap gap-y-2', size === 'md' ? 'gap-x-2' : 'gap-x-1')}>
         {q.state === 'waiting' ? (
           <>
             {can.includes('allow') && (
               <Button
                 size={size}
-                variant="primary"
+                variant={main}
                 aria-label={`Allow ${from}`}
                 {...decide(api.allowQuestion, 'Allowing…')}
               >
@@ -90,7 +96,7 @@ function Decision({
             {can.includes('take') && (
               <Button
                 size={size}
-                variant={can.includes('allow') ? 'outline' : 'primary'}
+                variant={can.includes('allow') ? other : main}
                 aria-label={`Use ${from} in my chat`}
                 {...decide(api.takeQuestion, 'Opening…', {}, open)}
               >
@@ -100,6 +106,7 @@ function Decision({
             {can.includes('always') && (
               <Button
                 size={size}
+                variant={other}
                 aria-label={`Always allow ${q.fromOwner.name}’s questions`}
                 {...decide(api.allowQuestion, 'Always allowing…', { always: true })}
               >
@@ -110,7 +117,6 @@ function Decision({
               <Button
                 size={size}
                 variant="ghost"
-                className="-mr-2" // all three fit in one row of the sidebar
                 aria-label={`Dismiss ${from}`}
                 {...decide(api.dismissQuestion, 'Dismissing…')}
               >
@@ -199,15 +205,11 @@ export function Questions() {
         <h2 className="text-xs text-muted">Needs you</h2>
         <NotifyMe />
       </div>
-      <ul className="space-y-2">
+      <ul>
         {data.map((q) => (
-          <li key={q.id} className="space-y-2 rounded-xl bg-raised/70 p-2">
-            <Link href={placeOf(q)} className="block text-ui hover:underline">
-              <span className="block truncate text-xs text-muted">{asks(q, true)}</span>
-              <span className="line-clamp-3 break-words">{q.text}</span>
-            </Link>
-            <Decide question={q} onDecided={reload} />
-          </li>
+          <NeedRow key={q.id} mark="needs" title={asks(q, true)} text={q.text} href={placeOf(q)}>
+            <Decide question={q} onDecided={reload} size="xs" />
+          </NeedRow>
         ))}
       </ul>
     </section>

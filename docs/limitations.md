@@ -86,6 +86,7 @@ Stated plainly so nobody mistakes intent for capability.
 - Claude calls the format of its files internal. If a new version changes it, the Connect page asks for an update.
 - What was changed in the person's own folder is not handed to the next AI when one takes over.
 - "Open in" opens ChatGPT and Claude. For Gemini and Grok it copies a command, because they have no window.
+- "Always allow" in Grok holds in that chat's folder also after a teammate's AI wrote there: Grok keeps it in its own files.
 
 ## The app compared with the makers' own (1.22.0)
 
@@ -220,9 +221,13 @@ Stated plainly so nobody mistakes intent for capability.
 
 ## What waits, what is over, and handing work to a teammate (1.30.0)
 
-- A handed-over chat moves no commits. The taker's AI is told which branch on GitHub holds the changes and to fetch it;
-  whether it does is up to that AI, and it has not been tried with a real one. Work that was never pushed does not go
-  along at all: the taker gets the end of the chat and starts anew.
+- A handed-over chat's changes go over only where they are on GitHub: the taker's first answer begins on that branch as
+  it was when handed over, brought by the worker, not by the AI. Work that was never pushed does not go along at all,
+  and a branch deleted since is gone too: the taker gets the end of the chat and starts anew.
+- With real AIs (2027-01-01, `scripts/live-handover.ts claude`): two people with Claude on one Mac and one account,
+  against a stand-in for GitHub with a real git server. At first the taker's AI was told to fetch the branch, was not
+  allowed to run git, and went on without the changes; since the worker brings them, its branch held the first person's
+  commit and what was left to do. Not tried: github.com itself, two computers, two accounts, any AI but Claude.
 - What goes over is the end of the chat as its AI would read it (6,000 characters). Its person sees no preview of that.
 - The giver is not told whether the teammate took it.
 - "Answer ready" in "Needs you" is remembered in the browser: another device does not show it.

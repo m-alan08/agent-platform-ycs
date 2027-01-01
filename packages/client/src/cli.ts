@@ -667,9 +667,9 @@ async function askOwn(e: ConsentExecutor, what: OwnRight): Promise<boolean> {
     fail('this must be agreed to by a person at an interactive terminal');
   console.log(
     what === 'setup'
-      ? `${e} answers in your chats with your own settings, skills and connectors, and asks you in the\nchat before it changes or runs something. It is not locked in. Your team can read its answers.`
+      ? `${e} answers in your chats with your own settings, skills and connectors, and asks you in the\nchat when it would ask in its own app. It is not locked in. Your team can read its answers.`
       : what === 'unasked'
-        ? `In such a mode ${e} changes files and runs commands on this computer without asking you first.`
+        ? `Its mode lets ${e} change files and run commands on this computer without asking you first.`
         : what === 'follow'
           ? `What you write in ${e}'s own app on this computer, in folders of connected repositories, shows in\nAgentycs, with its answers. Your team can read it. Earlier chats and other folders stay private.`
           : what === 'folder'

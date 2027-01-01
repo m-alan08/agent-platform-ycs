@@ -18,6 +18,7 @@ import { type Pick, readers, validPick } from '@/lib/chats';
 import { cx } from '@/lib/format';
 import { useIdentity } from '@/lib/identity';
 import { keep, useLive, useResource } from '@/lib/live';
+import { lastMode, rememberMode } from '@/lib/modes';
 import { type Sending, arrived, sendOnce } from '@/lib/optimistic';
 
 const PLACE = 'ycs.chat.place';
@@ -87,7 +88,9 @@ export default function NewChatPage() {
   );
   const chosen = validPick(pick, ais);
   const modes = ais.find((a) => a.id === chosen?.agentId)?.own;
-  const ownMode = modes?.modes.find((m) => m.id === mode)?.id;
+  const ownMode =
+    modes?.modes.find((m) => m.id === mode)?.id ??
+    (modes && chosen ? lastMode(chosen.agentId, modes.modes) : undefined);
 
   const use = (key: string) => {
     localStorage.setItem(PLACE, key);
@@ -230,7 +233,10 @@ export default function NewChatPage() {
                   <Modes
                     modes={modes.modes}
                     value={ownMode ?? modes.mode ?? modes.modes[0]!.id}
-                    onChange={setMode}
+                    onChange={(m) => {
+                      setMode(m);
+                      rememberMode(chosen!.agentId, modes.modes, m);
+                    }}
                   />
                 )}
               </>

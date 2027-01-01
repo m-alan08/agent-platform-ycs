@@ -51,6 +51,7 @@ export function stateLine(s: ChatStatus): string | null {
       if (s.computer === 'starting') return 'Your computer is starting';
       if (s.computer === 'failed') return 'Your computer did not start';
       if (s.offline) return `Turn on your computer to go on with ${name}`;
+      if (s.until) return `${name} gets too many requests now. It tries again at ${when(s.until)}.`;
       return `Waiting for ${name} to start`;
     case 'working':
       if (s.asks) return `${name} asks you something`;

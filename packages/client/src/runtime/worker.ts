@@ -40,6 +40,7 @@ import type { AppReader } from './follow/reader';
 import { sendMadeFiles } from './made-files';
 import { type OwnQuestion, type OwnRight } from './own/agreed';
 import { ownAnswer } from './own/answer';
+import type { ProjectRules } from './own/program';
 import { type Named, NamedPlaces, hasSecret, judge, readFileOf } from './own/named';
 import { OwnTools } from './own/tools';
 import { answerQuestion } from './question';
@@ -77,6 +78,7 @@ import {
   redact,
   removeWorktree,
   runTestsOnCommit,
+  claudeSettingsOf,
   whatItBrings,
 } from './repo';
 import { watchWork, workOf } from './work';
@@ -120,6 +122,8 @@ export interface WorkerOptions {
   waitSeconds?: number;
   /** After it could not start: how soon to look whether it can again. Longer each time. */
   againMs?: number;
+  /** After an answer: how long since the last reading of what is used before the next. Default 60 s. */
+  usageAfterAnswerMs?: number;
   /**
    * (1.19.0) What the person agreed to about their own setup, asked before each answer. Absent: every
    * answer is locked in, as before.
@@ -206,12 +210,19 @@ const isLeaseLost = (e: unknown) =>
 export const isAuthorityRevoked = (e: unknown) =>
   e instanceof YcsApiError && (e.status === 401 || e.status === 403);
 
+/**
+ * A run hears only at a sign of life that it was stopped, and until then its AI works on and uses up
+ * the plan. So it gives one this often, however long its lease is.
+ */
+const BEAT_MAX_MS = 10_000;
 /** A request for work that ended after this long was being held. */
 const HELD_MS = 5_000;
 const MODELS_EVERY_MS = 6 * 3_600_000;
 /** How much of the plan is used: often while that decides something, else now and then. */
 const USAGE_SOON_MS = 5 * 60_000;
 const USAGE_LATER_MS = 30 * 60_000;
+/** An answer has used some of it: read anew, and not for every one of many answers in a row. */
+const USAGE_AFTER_ANSWER_MS = 60_000;
 /** The person may be signing in at this moment. */
 const AGAIN_MS = 20_000;
 const AGAIN_MAX_MS = 5 * 60_000;
@@ -307,8 +318,18 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     void seeDraws();
   }, MODELS_EVERY_MS);
   relist.unref?.();
+  /** One reading at a time, and when the last one began. */
+  let readingUsage = false;
+  let usageReadAt = 0;
+  const usageIn = (ms: number) => {
+    clearTimeout(usageTimer);
+    usageTimer = setTimeout(() => void readUsage(), ms);
+    usageTimer.unref?.();
+  };
   const readUsage = async () => {
     let soon = true;
+    readingUsage = true;
+    usageReadAt = Date.now();
     try {
       const usage = await o.executor.usage?.(over.signal);
       if (usage && !over.signal.aborted) {
@@ -318,11 +339,20 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
     } catch (e) {
       log(`usage not read (${(e as Error).message})`);
     }
+    readingUsage = false;
     if (over.signal.aborted) return;
-    usageTimer = setTimeout(() => void readUsage(), soon ? USAGE_SOON_MS : USAGE_LATER_MS);
-    usageTimer.unref?.();
+    usageIn(soon ? USAGE_SOON_MS : USAGE_LATER_MS);
   };
   let usageTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * Most programs say how much is used only when they are asked, so the five hours would be as they
+   * were before the answer for up to half an hour. The reading asks no model and uses nothing.
+   */
+  const usageAfterAnswer = () => {
+    if (!o.executor.usage || readingUsage || over.signal.aborted) return;
+    const every = o.usageAfterAnswerMs ?? USAGE_AFTER_ANSWER_MS;
+    usageIn(Math.max(0, usageReadAt + every - Date.now()));
+  };
   /**
    * It is signed out or not installed. The server gives its chats to others until something shows that
    * it works: how much of the plan is used is known only to one that is signed in.
@@ -360,11 +390,26 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
   const tools = new OwnTools();
   /** The modes that ask nothing any more, as the program last named them. */
   let unasked = new Set<string>();
+  /** The mode that it begins with when its person chose none here. */
+  let begins: string | undefined;
+  let askedOnce = false;
   const tellSetup = (setup: AgentSetup) => {
     unasked = new Set(setup.modes.flatMap((m) => (m.unasked ? [m.id] : [])));
+    begins = setup.mode;
+    // Refused on this computer, or nobody answered: then it asks, and the menu says what holds.
+    const yes = o.own?.agreed('unasked') ?? (askedOnce ? false : undefined);
+    const asks =
+      begins && unasked.has(begins) && yes === false
+        ? setup.modes.find((m) => !m.unasked)?.id
+        : undefined;
     o.client
-      .reportSetup(o.agentId, setup)
+      .reportSetup(o.agentId, asks ? { ...setup, mode: asks } : setup)
       .catch((e: unknown) => log(`setup not reported (${(e as Error).message})`));
+  };
+  const beginsUnasked = () => {
+    if (askedOnce || !begins || !unasked.has(begins) || o.own?.agreed('unasked') !== undefined)
+      return false;
+    return (askedOnce = true);
   };
   let ownNow: boolean | undefined;
   /** They are signed in only for the answers that are locked in. Then it stays with those. */
@@ -580,11 +625,19 @@ export async function runWorker(o: WorkerOptions): Promise<WorkerStats> {
           codeOk,
           !!draws,
           {
-            ...{ tools, tellSetup, isUnasked: (m) => unasked.has(m), follower, clones, places },
-            ...{ holding, spentHere },
+            tools,
+            tellSetup,
+            isUnasked: (m) => unasked.has(m),
+            beginsUnasked,
+            follower,
+            clones,
+            places,
+            holding,
+            spentHere,
           },
         );
         stats[outcome]++;
+        usageAfterAnswer();
         return outcome;
       };
       if (run.own && own) {
@@ -684,6 +737,8 @@ async function processRun(
     tools: OwnTools;
     tellSetup: (s: AgentSetup) => void;
     isUnasked: (mode: string) => boolean;
+    /** Once: it begins with such a mode by its person's own settings, and they were not asked yet. */
+    beginsUnasked: () => boolean;
     follower: Follower | undefined;
     clones: Clones | undefined;
     places: NamedPlaces;
@@ -789,9 +844,7 @@ async function processRun(
   };
   o.signal?.addEventListener('abort', onStop, { once: true });
   if (o.signal?.aborted) onStop(); // it arrived while the claim was in flight
-  // In a chat the person, or the next AI, may be waiting for it to notice that it was stopped.
-  const beatMs = (leaseSeconds * 1000) / 3;
-  const timer = setInterval(() => void beat(), run.chatId ? Math.min(beatMs, 10_000) : beatMs);
+  const timer = setInterval(() => void beat(), Math.min((leaseSeconds * 1000) / 3, BEAT_MAX_MS));
   timer.unref?.();
   const phase = async (p: WorkerPhase) => {
     await o.onPhase?.(p, run);
@@ -1022,14 +1075,21 @@ async function processRun(
       stays,
       trusted,
       ...theirs
-    }: { stays: boolean; trusted: boolean; beside?: boolean; theirs?: boolean },
+    }: {
+      stays: boolean;
+      trusted: boolean;
+      rules?: ProjectRules;
+      startsAsking?: boolean;
+      beside?: boolean;
+      theirs?: boolean;
+    },
   ): Promise<ExecuteResult> => {
     const { mode: wanted, others } = run.own!;
     const allowed = async () =>
       o.own!.agreed('unasked') === true ||
       (await o.own!.ask({ right: 'unasked' }, AbortSignal.any([ac.signal, limit.signal])));
     const unasked =
-      wanted && !others && setup.isUnasked(wanted)
+      !others && (wanted ? setup.isUnasked(wanted) : setup.beginsUnasked())
         ? await allowed()
         : o.own!.agreed('unasked') === true;
     // Its own app keeps this answer with its chats: it is not one of those to show.
@@ -1106,18 +1166,24 @@ async function processRun(
     return undefined;
   };
   /** Whether what this repository brings may run here. Its person is asked once for each state of it. */
-  const trusts = async (entry: AllowedRepository): Promise<boolean> => {
+  const trusts = async (
+    entry: AllowedRepository,
+  ): Promise<{ trusted: boolean; rules?: ProjectRules; startsAsking?: boolean }> => {
     const { repository, baseRef } = run.workspace!;
     const at = await git(['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], entry.path, {
       allowExit: [1, 128],
     });
-    const brings = await whatItBrings(entry, at.trim() || entry.baseBranch);
-    if (!brings) return true;
+    const ref = at.trim() || entry.baseBranch;
+    const brings = await whatItBrings(entry, ref);
+    if (!brings) return { trusted: true };
     const right: OwnRight = `trust:${run.projectId}/${repository}:${brings.hash}`;
-    return (
+    const trusted =
       o.own!.agreed(right) ??
-      o.own!.ask({ right, repository, files: brings.files.slice(0, 20) }, ac.signal)
-    );
+      (await o.own!.ask({ right, repository, files: brings.files.slice(0, 20) }, ac.signal));
+    const { rules, startsAsking } = await claudeSettingsOf(entry, ref);
+    // Trusted, its program reads for itself where to start. Hidden, it could not know.
+    if (!trusted) return { trusted, ...(startsAsking ? { startsAsking } : {}) };
+    return { trusted, ...(rules ? { rules } : {}) };
   };
   let starting: Promise<void> | undefined;
   /** Its last words are on their way to the server. */
@@ -1260,7 +1326,8 @@ async function processRun(
           `test "${ws.test}" is not allowlisted for ${ws.repository} on this machine`,
         );
       // First: git may run programs as it writes files, or looks at them.
-      const trusted = !!run.own && (await trusts(entry));
+      const trust = run.own ? await trusts(entry) : { trusted: false };
+      const { trusted } = trust;
       step('trust');
       // Nobody works in a clone of ours.
       const looked =
@@ -1353,7 +1420,7 @@ async function processRun(
         });
       const res = await (
         run.own
-          ? answerOwn(wt.dir, files, { stays: !!wt.stays, trusted })
+          ? answerOwn(wt.dir, files, { stays: !!wt.stays, ...trust })
           : execute({
               ...rights,
               ...(warm ? { warm } : {}),

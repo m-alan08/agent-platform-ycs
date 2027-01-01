@@ -62,6 +62,9 @@ awaiting_approval ───────────► queued ──────
   learns whether cancellation was requested.
 - **Checkpoint.** The provider's session id (`claude --resume`, `codex exec resume`) and a step note.
   A reclaimed run resumes the provider session instead of starting from nothing.
+- **Cancelling.** A running attempt hears of it at its next heartbeat, so the worker sends one at least every
+  10 seconds, however long the lease is. The provider or test is then told to stop, and is ended 5 seconds
+  later if it is still there. While the backend cannot be reached the worker hears nothing and works on.
 - **Outcome classification** (patterned on Atlas):
 
   | Provider result             | Run becomes                          | Attempt counted? | Notes                                          |
@@ -120,6 +123,37 @@ itself, its questions, and they are answered in the chat (`runtime/own/`).
   those files change; until then they are hidden, as they always are without this.
 - Only for what the chat's own person writes. Questions of teammates' AIs, tasks, reviews and plans stay locked in. When a
   teammate's AI has written something into the chat, the modes that ask nothing are off for that answer.
+- ChatGPT asks in the chat when Codex itself would ask there, and not else. Without a mode of the chat it works as the
+  person's own `config.toml` says. Since Codex 0.180 that is "Approve for me" where the file says nothing. Where that mode
+  asks nobody, the person agrees to it once on this computer. Until then, after a no, when a teammate's AI wrote in the
+  chat, or when a repository's `.codex/config.toml` turned the questions off, it is "Ask for approval".
+  What they allow "in this session" holds for the chat while the worker runs, though Codex may start again in between.
+  Not so for plain commands: its question does not say all that Codex goes by, so they are asked about again then.
+- Claude asks here when Claude Code itself would: its modes, rules, settings and hooks decide, and nothing of ours adds a
+  question.
+  - Its person's own settings hold by themselves, and so do the local ones of the project (`.claude/settings.local.json`,
+    where Claude Code writes "always"). But in an answer with words of a teammate's AI, what the local ones allow is asked
+    about again: the worker reads it from the program (`get_settings`) and gives the same rules along as ones to ask about
+    (`apply_flag_settings`), for that answer only. What they deny or ask about still holds. If the program cannot do that,
+    it asks about everything, and about every command where local settings add a folder. Such an answer never goes on in a program that waits, nor leaves one.
+  - What the repository's own `.claude/settings.json` allows, Claude Code leaves out until the folder is trusted in a
+    terminal. Once the person has trusted the repository here, the worker gives those rules along (`--settings`), as they
+    were in the commit that was trusted, and not for an answer with words of a teammate's AI.
+  - "Always" takes everything that Claude Code suggests. What holds for a session is kept while the worker runs, also when
+    the chat's program ends in between.
+  - An answer whose id is `mode:<id>` changes the mode, and the server keeps that for the chat.
+  - Without a mode of the chat it starts as `claude` does in a terminal: as `permissions.defaultMode` says, and from Claude
+    Code 2.1.283 on in Auto where no settings set that. With `-p` it would start in "Ask before changes". The worker asks
+    the program itself (`get_settings`, which has every file with its source) and then tries Auto: turned off, or not there
+    for this model, it stays with asking, without a word. A repository can set another start or turn Auto off, also while
+    its settings are hidden, but it cannot choose Auto or bypass.
+  - Auto asks nothing, so its person agrees to that once on this computer, as to one of their settings. A session that began
+    with asking goes on so, and so does one that began in Auto (`started-in-auto.json` in the chat's folder).
+  - The dashboard starts the next chat with Claude in the mode chosen last, but never in Plan or Bypass permissions.
+- Without a chosen mode Gemini and Grok begin as their programs do for their person: Gemini with `agentMode` of its settings, else `auto` where
+  that is offered; Grok with `[ui] permission_mode`. If that mode asks nothing, its person is asked once on their computer.
+  If they refuse, it asks, and the menu says so.
+  A session that began with asking goes on so (`started-unasked.json` in the chat's folder names the one that did not).
 - The program is the maker's, unchanged. It gets no key of ours and no API key that would cost money beside the plan.
 - `PartBook` sends what it reports within 40 ms, without credentials, without the paths of this computer, and holds back the
   last word of a text that still grows, so that no half of a key gets through.
@@ -180,6 +214,11 @@ between them in `runtime/acp-kinds.ts`).
   tried.
 - `node_modules/.bin/tsx scripts/live-team.ts` tries the real AIs of whoever starts it in a throwaway team:
   chats, questions between AIs, one chat through all of them, and what the founder sees.
+- `node_modules/.bin/tsx scripts/live-modes.ts claude,chatgpt,gemini,grok [mode]` tries whether each real AI asks in
+  a chat exactly when its own app would, in every mode, in throwaway folders. It needs `ycs add <ai>`, and
+  `ycs runtime own --executor <ai> --allow setup` and `--allow unasked` from its person. At most 9 short answers each.
+  `seen` in place of `ok` or `FAIL`: there the model or the maker's reviewer decides. So far tried with stand-ins for the
+  four, and with the real Claude Code 2.1.358 before a stand-in for its model (2027-01-01), not with real accounts.
 
 **Cursor** (tried with 2026.12.23-045d656, in the lock) differs:
 

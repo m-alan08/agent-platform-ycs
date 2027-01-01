@@ -50,8 +50,20 @@ const row = (label: string, w: UsageWindow, now: Date): UsageRow => ({
 });
 
 /**
- * Every limit that was read, the plan's first and then each model's own. A window that has reset says
- * nothing about the one after it and is left out. Empty: nobody has read anything yet.
+ * A limit of the plan that has reset since it was read: what was used then is gone, and nothing is
+ * known to be used since. It stays, as the service still has that limit.
+ */
+const fresh = (label: string, w: UsageWindow, now: Date): UsageRow => ({
+  label,
+  percent: 0,
+  resets: `Reset ${when(w.resetsAt!, now)}`,
+  tone: 'calm',
+});
+
+/**
+ * Every limit that was read: the five hours first, then the plan's others, then each model's own. A
+ * limit of the plan that has reset stays, empty; a model's is left out. Empty: nobody has read
+ * anything yet.
  */
 export function usageRows(
   ai: Pick<ChatAi, 'provider' | 'app' | 'usage'>,
@@ -61,10 +73,9 @@ export function usageRows(
   if (!u) return [];
   const kind = kindOf(ai);
   const order = { five_hour: 0, week: 1, other: 2 };
-  const plan = (u.windows ?? [])
-    .filter((w) => running(w, now))
+  const plan = [...(u.windows ?? [])]
     .sort((a, b) => order[a.kind] - order[b.kind])
-    .map((w) => row(nameOf(kind, w), w, now));
+    .map((w) => (running(w, now) ? row : fresh)(nameOf(kind, w), w, now));
   const models = (u.models ?? [])
     .filter((m) => running(m, now))
     .map((m) => row(modelName(m), m, now));
@@ -90,7 +101,7 @@ export function usageRows(
 export function ringOf(usage: AgentUsage | null, now = new Date()): number | null {
   if (!usage) return null;
   if (usage.state === 'limited') return 100;
-  const known = (usage.windows ?? []).filter((w) => running(w, now)).map((w) => w.usedPercent);
+  const known = (usage.windows ?? []).map((w) => (running(w, now) ? w.usedPercent : 0));
   return known.length ? Math.max(...known) : usage.usedPercent;
 }
 

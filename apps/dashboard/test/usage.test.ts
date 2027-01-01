@@ -47,14 +47,58 @@ describe('the limits behind the ring beside the name', () => {
     ).toEqual(['5-hour limit 40', 'Weekly limit 57', 'Weekly · Other models 90']);
   });
 
-  it('leaves out a window that has reset, and says nothing where nothing was read', () => {
-    const gone = [{ kind: 'five_hour' as const, usedPercent: 99, resetsAt: at(-1) }, windows[0]!];
-    expect(labels({ provider: 'codex', usage: usage({ windows: gone }) })).toEqual([
-      'Weekly limit 57',
+  it('keeps the five hours first and in sight after they have reset, and says nothing where nothing was read', () => {
+    const gone = [windows[0]!, { kind: 'five_hour' as const, usedPercent: 99, resetsAt: at(-1) }];
+    // What was used is gone with the window. The limit is still one of this plan.
+    expect(usageRows({ provider: 'claude-code', usage: usage({ windows: gone }) }, NOW)).toEqual([
+      {
+        label: 'Current session',
+        percent: 0,
+        tone: 'calm',
+        resets: expect.stringMatching(/^Reset \d/),
+      },
+      {
+        label: 'Weekly · All models',
+        percent: 57,
+        tone: 'calm',
+        resets: expect.stringMatching(/^Resets /),
+      },
     ]);
     expect(ringOf(usage({ windows: gone }), NOW)).toBe(57);
+    expect(ringOf(usage({ windows: gone.slice(1) }), NOW)).toBe(0);
+    // A model's own limit that has reset is not one to watch.
+    const models = [{ kind: 'week' as const, usedPercent: 80, resetsAt: at(-1), model: 'fable' }];
+    expect(labels({ provider: 'codex', usage: usage({ windows: gone, models }) })).toEqual([
+      '5h limit 0',
+      'Weekly limit 57',
+    ]);
     expect(usageRows({ provider: 'codex', usage: null }, NOW)).toEqual([]);
     expect(ringOf(null)).toBeNull();
+  });
+
+  it('shows what was read on a Mac on 2027-01-01, the five hours where the service has them', () => {
+    const real = (provider: Ai['provider'], app: Ai['app'], windows: AgentUsage['windows']) =>
+      labels({
+        provider,
+        ...(app ? { app } : {}),
+        usage: usage({ windows }),
+      });
+    expect(
+      real('claude-code', undefined, [
+        { kind: 'five_hour', usedPercent: 14, resetsAt: at(1) },
+        { kind: 'week', usedPercent: 2, resetsAt: at(160) },
+      ]),
+    ).toEqual(['Current session 14', 'Weekly · All models 2']);
+    expect(
+      real('other', 'gemini', [
+        { kind: 'week', usedPercent: 45, resetsAt: at(3) },
+        { kind: 'five_hour', usedPercent: 0, resetsAt: at(2) },
+      ]),
+    ).toEqual(['5-hour limit 0', 'Weekly limit 45']);
+    // Grok has a week and no five hours: none is made up.
+    expect(real('other', 'grok', [{ kind: 'week', usedPercent: 0, resetsAt: at(160) }])).toEqual([
+      'Weekly limit 0',
+    ]);
   });
 
   it('says a refusal though no window shows it', () => {
