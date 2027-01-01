@@ -315,3 +315,22 @@ be read by teammates through the older review routes (on `main` for some hours o
 that the owner's yes could be gone around with a pull request already open, and four smaller things. All have
 regression tests now. That is one reading, not proof: nothing was attacked while running, and a chat's title still
 reaches teammates as the name of its task, as before.
+
+### Tried with real AIs on one Mac on 2027-01-01
+
+`scripts/live-features-own.ts` and `scripts/live-features-team.ts` start the real server, a stand-in for GitHub with a
+real git server, and real workers with the programs of Claude (main AI), Gemini and, for three scenarios, Grok. Run
+once each, on one Mac, by one person's plans:
+
+- Passed, judged by what the server, the worker and git show and not by what an AI said: answering instead of a
+  nearly used up AI, a chat from an issue (the instruction hidden in the issue was not followed), sets, line comments,
+  going back, "Fix" on a pull request, a review by a second AI and "Fix these", takeover with a brief, a guide line
+  proposed and passed on, going on at a reset, schedules; between people: the owner's rules, the owner's yes, handover
+  with preview and taking back, letting a teammate in, "who knows", two people on one issue, who may read a review,
+  the week and the limits, push messages and Slack lines (both to stand-ins).
+- "Keep this pull request green": the server asked by itself, twice at most, and the AI fixed a failing check. Where a
+  check contradicted what the person had asked for, the AI changed nothing and asked its person, in both tries. So
+  the switch does not make such a pull request green by itself: it then waits for its person.
+- Found and fixed: after a wait of minutes the chat named another AI as going on than the one that did.
+- What this does not show: github.com itself, a phone, Slack, the screens (the scripts use no browser), two computers,
+  ChatGPT and Cursor in these features, and any case a second time. One answer of an AI is a sample.

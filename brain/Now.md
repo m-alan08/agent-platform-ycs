@@ -11,7 +11,7 @@ As of 2027-01-01. Check `git log` and the open pull requests before relying on i
 - Overlap test with real Claude and ChatGPT on one Mac: 7 of 8 rounds right. The miss: one feature built in two files under two names.
 - Live acceptance test of agents working alone: all four stages passed ([#71](https://github.com/m-alan08/agent-platform-ycs/pull/71), not merged).
 
-- Since 2027-01-01, all 22 of [[Feature-research]] are built (protocol 1.35.0). Tested with stand-ins only; what no person has tried is listed in `docs/limitations.md`.
+- Since 2027-01-01, all 22 of [[Feature-research]] are built (protocol 1.35.0). Tested with stand-ins, and on 2027-01-01 once with real Claude, Gemini and Grok on one Mac, without the screens (`scripts/live-features-own.ts`, `scripts/live-features-team.ts`): all passed but one finding, "Keep this pull request green" waits for its person when a check contradicts what was asked. What no person has tried is listed in `docs/limitations.md`.
 
 ## Next
 1. The test with two people on two Macs: `docs/two-macs.md`. The practice repository exists.
@@ -24,7 +24,7 @@ As of 2027-01-01. Check `git log` and the open pull requests before relying on i
 - An Apple developer account: without it macOS makes people press "Open Anyway".
 
 ## Not proven yet
-- The 22 features of 2027-01-01 with real things: github.com (checks, issues), a real AI proposing or reviewing, a phone, Slack, the menu bar on a Mac, Windows.
+- The 22 features of 2027-01-01 with real things other than the AIs: github.com (checks, issues), a phone, Slack, the menu bar on a Mac, Windows, and their screens with a person.
 - Two people on two computers.
 - Agents finishing whole objectives with real models after the changes of 2026-12-31; `pnpm eval` uses stand-ins.
 - The usage ring with real accounts: read on a Mac on 2027-01-01 from the real programs of Claude, ChatGPT (Codex), Gemini and Grok (free plan). Still from documentation and made-up samples only: ChatGPT's and Gemini's limits of single models, Grok's paid plans, and what Claude says about the five hours once they have reset. Not seen in a browser since the changes of 2027-01-01.
