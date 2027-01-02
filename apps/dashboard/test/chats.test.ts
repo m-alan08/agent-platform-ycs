@@ -9,6 +9,7 @@ import type {
 } from '@ycs/protocol';
 import { describe, expect, it } from 'vitest';
 import {
+  asks,
   familiesOf,
   became,
   canReview,
@@ -24,6 +25,7 @@ import {
   pickName,
   briefRows,
   pickOf,
+  readers,
   seconds,
   stateLine,
   usageNote,
@@ -396,5 +398,37 @@ describe('what another AI read of the changes', () => {
     expect(canReview(answer({ unfinished: true }), undefined)).toBe(false);
     expect(canReview(answer({ changes: null }), undefined)).toBe(false);
     expect(canReview(entries[0]!, undefined)).toBe(false);
+  });
+});
+
+describe('who can read a chat, in one line', () => {
+  it('is its person, and on a shared server the founder', () => {
+    expect(readers('shop', false)).toBe('Only you can read this chat.');
+    expect(readers('shop', true)).toBe('Only you and the founder can read this chat.');
+  });
+
+  it('names a teammate who was let in, instead of saying "only you"', () => {
+    expect(readers('shop', true, 'Bob')).toBe('You, Bob and the founder can read this chat.');
+    expect(readers('shop', false, 'Bob')).toBe('You and Bob can read this chat.');
+  });
+});
+
+describe('who asks, in the row of a question', () => {
+  const q = (fromName: string, more: object = {}) =>
+    ({
+      fromName,
+      fromOwner: { id: 'dev_bob', name: 'Bob' },
+      toOwner: { id: 'dev_maya', name: 'Maya' },
+      ...more,
+    }) as unknown as Parameters<typeof asks>[0];
+
+  it('names the AI and its person when an AI asked', () => {
+    expect(asks(q('Claude'), true)).toBe('Bob’s Claude asks');
+    expect(asks(q('Claude'), false)).toBe('Claude asks Maya');
+  });
+
+  it('names the person alone when they asked themselves, as of "who knows" a path', () => {
+    expect(asks(q('Bob'), true)).toBe('Bob asks');
+    expect(asks(q('Bob'), false)).toBe('Bob asks Maya');
   });
 });

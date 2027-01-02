@@ -135,6 +135,8 @@ export function BranchChanges({
     (b.state === 'ask' && me && warned ? 'Everyone can see this repository.' : null) ??
     (look ? lookNote(look) : null);
   const waits = look?.state === 'waiting';
+  // The owner's yes is no warning: nothing is left to do about it.
+  const settled = look?.state === 'approved' && note === lookNote(look);
   return (
     <div>
       <Changes changes={changes} {...(draft ? { draft } : {})}>
@@ -230,7 +232,7 @@ export function BranchChanges({
       {note && (
         <p
           role={error || b.state === 'ask' ? 'alert' : undefined}
-          className="mt-2 text-ui break-words text-warn"
+          className={`mt-2 text-ui break-words ${settled ? 'text-muted' : 'text-warn'}`}
         >
           {note}
         </p>

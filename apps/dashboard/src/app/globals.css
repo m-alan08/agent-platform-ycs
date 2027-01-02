@@ -163,13 +163,14 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+/* Only how lines break, not whether: `text-wrap` would also undo `truncate` and `whitespace-nowrap`. */
 h1,
 h2,
 h3 {
-  text-wrap: balance;
+  text-wrap-style: balance;
 }
 p {
-  text-wrap: pretty;
+  text-wrap-style: pretty;
 }
 /* For a browser that cannot hang a quote by itself. */
 @supports not (hanging-punctuation: first) {

@@ -135,7 +135,8 @@ export function ChatTitle({
         </p>
       )}
       {receipt && !note && !error && (
-        <p className="absolute top-full left-0 flex gap-2 text-xs whitespace-nowrap text-muted">
+        // Pulled up under the name: the bar of the chat is 56 px, and its lower edge would cross the line.
+        <p className="absolute top-full left-0 -mt-1.5 flex gap-2 text-xs whitespace-nowrap text-muted">
           <span role="status">{receipt.text}</span>
           {receipt.takeBack && (
             <button

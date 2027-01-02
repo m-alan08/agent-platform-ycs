@@ -530,7 +530,7 @@ function ChatView({ id }: { id: string }) {
                   : undefined
               }
               names={() => namesIn(entries.flatMap((e) => ('text' in e && e.text ? [e.text] : [])))}
-              note={project && readers(project, auth === 'required' && !founder)}
+              note={project && readers(project, auth === 'required' && !founder, chat.letIn?.name)}
             >
               {options.data && (
                 <ModelMenu ais={ais} value={chosen} agreed={chat.picks} onChange={setPick} />

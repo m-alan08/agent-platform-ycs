@@ -200,7 +200,8 @@ export function NotifyMe() {
           if (now === 'on' && me) void turnPushOn(me.id).catch(() => {});
         })
       }
-      className="text-xs text-muted hover:text-fg"
+      // Taller than its words: a finger has to hit it.
+      className="-my-1 py-1 text-xs text-muted hover:text-fg"
     >
       Notify me
     </button>

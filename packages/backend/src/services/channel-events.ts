@@ -590,7 +590,12 @@ export function eventView(
     case 'question': {
       const q = questionOf(e.questionId);
       if (!q) return undefined;
-      const [a, b] = [side(q.fromChatId, askedBy(ctx, q.id)), side(q.toChatId)];
+      const by = askedBy(ctx, q.id);
+      const [from, b] = [side(q.fromChatId, by), side(q.toChatId)];
+      // No AI asked: its person did, of whoever knows a path. Then it is theirs, not their chat's AI's.
+      const a = by
+        ? from
+        : { ...from, author: { kind: 'person' as const, ...q.fromOwner } satisfies PostAuthor };
       return {
         author: a.author,
         body: q.text,

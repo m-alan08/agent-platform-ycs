@@ -180,6 +180,23 @@ describe('whoever knows a path', () => {
     expect(next.calls[0]!.prompt).toContain('Because of the tax.');
   });
 
+  it('stands in the project’s channel as the person’s own question, not as their AI’s', async () => {
+    const t = await team();
+    const ask = { as: t.adam.as, path: 'src/cart.ts', personId: t.maya.as.id, text: 'Why round?' };
+    const q = await t.adam.me.askWhoKnows(t.mine, ask);
+    const carol = await t.joins('carol');
+    const me = `human:${carol.as.id}`;
+    const channel = (await carol.me.channels(me)).projects[0]!.channels[0]!;
+    const post = (await carol.me.posts(channel.id, { as: me })).posts.find(
+      (p) => p.event?.type === 'question' && p.event.question?.id === q.id,
+    )!;
+    // He wrote it himself: no AI of his asked anything.
+    expect(post.author).toMatchObject({ kind: 'person', id: t.adam.as.id, name: 'adam' });
+    expect(post.event!.about[0]!.author).toMatchObject({ kind: 'person', name: 'adam' });
+    // Whom it is for is still her AI.
+    expect(post.event!.about[1]!.author).toMatchObject({ kind: 'ai', owner: { name: 'maya' } });
+  });
+
   it('says so when that person takes no questions', async () => {
     const t = await team();
     await t.maya.me.updatePersonMemory(t.maya.as.id, { as: t.maya.as, questions: false });
