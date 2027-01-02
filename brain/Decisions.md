@@ -2,6 +2,7 @@
 
 Newest first. Date, choice, reason. By the founder unless it says otherwise. A changed decision replaces its old line and says what it was before.
 
+- 2027-01-02 (by Claude, from the founder's rule that teammates do not read each other's chats; the founder may change it): what a person asks "whoever knows" from their own chat is read only by them, the asked person and the owner. The channel says that it happened, not what.
 - 2027-01-01: **A teammate can be let into one chat by its owner**, to read or to write. It is the one exception to "teammates do not read each other's chats", chosen per chat and ended at any time. Before: no exception.
 - 2027-01-01 (by Claude, while building; the founder may change it): **Slack gets a name and a link only**, never a chat's title or text: Slack is outside of who may read what.
 - 2027-01-01 (by Claude, while building; the founder may change it): **Pushes to a phone go on after the 12-hour sign-in ends**, until turned off or signed out.

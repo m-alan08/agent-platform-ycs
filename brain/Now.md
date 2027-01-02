@@ -12,6 +12,7 @@ As of 2027-01-01. Check `git log` and the open pull requests before relying on i
 - Live acceptance test of agents working alone: all four stages passed ([#71](https://github.com/m-alan08/agent-platform-ycs/pull/71), not merged).
 
 - Since 2027-01-01, all 22 of [[Feature-research]] are built (protocol 1.35.0). Tested with stand-ins, and on 2027-01-01 once with real Claude, Gemini and Grok on one Mac, without the screens (`scripts/live-features-own.ts`, `scripts/live-features-team.ts`): all passed but one finding, "Keep this pull request green" waits for its person when a check contradicts what was asked. What no person has tried is listed in `docs/limitations.md`.
+- 2027-01-02 (protocol 1.36.0): the new screens have browser suites (`test:e2e:features-own`, `test:e2e:features-team`); they found 14 faults in the screens, fixed. A person's "who knows" question is no longer readable by the whole project. "Keep this pull request green" hands an answer without a change to its person. Limits say what is left before a reset; Slack gets a line about the week. Push keys are set on the hosted server.
 
 ## Next
 1. The test with two people on two Macs: `docs/two-macs.md`. The practice repository exists.
