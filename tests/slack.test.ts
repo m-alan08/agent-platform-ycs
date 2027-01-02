@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tellDaily } from '../packages/backend/src/services/channel-events';
 import type { Post } from '../packages/backend/src/services/outbound';
-import { isSlackWebhook, slackDaily } from '../packages/backend/src/services/slack';
+import { isSlackWebhook, slackDaily, slackWeekly } from '../packages/backend/src/services/slack';
 import { startServer } from '../packages/backend/test/helpers';
 import { type ChannelWorld, channelWorld } from './channel-world';
 
@@ -31,6 +31,13 @@ const OTHER = [
   'YYYYYYYYYYYYYYYYYYYYYYYY',
 ].join('/');
 const DAY = 24 * 3_600_000;
+const HOUR = 3_600_000;
+/** From now until the Monday after today at `hour` o'clock (UTC): today lies in the week before it. */
+const toMonday = (hour: number) => {
+  const d = new Date();
+  const days = (8 - d.getUTCDay()) % 7 || 7;
+  return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + days, hour) - d.getTime();
+};
 
 async function world() {
   const posted: Array<{ url: string; text: string }> = [];
@@ -315,5 +322,106 @@ describe('what is posted to Slack', () => {
     w.advance(61 * 60_000);
     await slackDaily(ctx, ok, shop.id, 'Yesterday: 1 chat');
     expect(posted).toHaveLength(21);
+  });
+});
+
+describe('the line of the week', () => {
+  it('is said once on Monday morning: the repository and counts, nothing else', async () => {
+    const { w, fay, shop, texts, posted } = await world();
+    await fay.api.setSlackLink('shop', { as: fay.as, webhookUrl: HOOK });
+    await w.project(fay, 'blog'); // has no Slack channel
+    posted.length = 0;
+    const ctx = w.s.app.ctx;
+    const ok: Post = async (url, init) => {
+      posted.push({ url, text: (JSON.parse(init.body as string) as { text: string }).text });
+      return { status: 200 };
+    };
+    // Not in the week that still runs, and not before the morning.
+    await slackWeekly(ctx, ok);
+    w.advance(toMonday(7));
+    await slackWeekly(ctx, ok);
+    expect(texts()).toEqual([]);
+    w.advance(2 * HOUR);
+    await slackWeekly(ctx, ok);
+    expect(posted).toEqual([{ url: HOOK, text: 'Last week in shop: 1 chat finished by 1 AI' }]);
+    // Asked again, also by a server that was started anew, and after the owner changed a switch.
+    await slackWeekly(ctx, ok);
+    await slackWeekly({ ...ctx }, ok);
+    await fay.api.setSlackLink('shop', { as: fay.as, needs: true });
+    w.advance(5 * HOUR);
+    await slackWeekly(ctx, ok);
+    expect(texts()).toHaveLength(1);
+    // No person, no AI, no title, no text.
+    expect(texts().join()).not.toMatch(/soup|Tomato|ann|fay|Claude/i);
+    expect(w.db.all('SELECT project_id FROM slack_links')).toEqual([{ project_id: shop.id }]);
+
+    // Tuesday is not the day, and a week in which nothing happened has no line.
+    w.advance(DAY);
+    await slackWeekly(ctx, ok);
+    w.advance(6 * DAY);
+    await slackWeekly(ctx, ok);
+    expect(texts()).toHaveLength(1);
+  });
+
+  it('counts pull requests of the week and those open for more than three days', async () => {
+    const { w, fay, shop, chat, texts, posted } = await world();
+    await fay.api.setSlackLink('shop', { as: fay.as, webhookUrl: HOOK });
+    posted.length = 0;
+    const at = (ms: number) => new Date(Date.now() + ms).toISOString();
+    const pull = (name: string, pr: object) =>
+      w.db.run(
+        'INSERT INTO chat_branches (chat_id, name, pull_request) VALUES (?, ?, ?)',
+        ...[chat.id, name, JSON.stringify({ number: 1, url: 'https://github.test/1', ...pr })],
+      );
+    pull('merged', { state: 'merged', openedAt: at(-HOUR), mergedAt: at(0) });
+    pull('stuck', { state: 'open', openedAt: at(toMonday(9) - 4 * DAY) });
+    pull('new', { state: 'open', openedAt: at(toMonday(1)) });
+    w.advance(toMonday(9));
+    const ok: Post = async (url, init) => {
+      posted.push({ url, text: (JSON.parse(init.body as string) as { text: string }).text });
+      return { status: 200 };
+    };
+    await slackWeekly(w.s.app.ctx, ok);
+    expect(texts()).toEqual([
+      'Last week in shop: 1 chat finished by 1 AI · 1 pull request merged · 1 pull request open for more than 3 days',
+    ]);
+    expect(shop.name).toBe('shop');
+  });
+
+  it('is not sent to a channel that stopped answering', async () => {
+    const { w, fay, shop, posted, slack } = await world();
+    slack(404);
+    await fay.api.setSlackLink('shop', { as: fay.as, webhookUrl: HOOK });
+    const ctx = w.s.app.ctx;
+    const no: Post = async (url) => (posted.push({ url, text: '' }), { status: 404 });
+    for (let i = 0; i < 2; i++) await slackDaily(ctx, no, shop.id, 'x');
+    posted.length = 0;
+    w.advance(toMonday(9));
+    await slackWeekly(ctx, no);
+    expect(posted).toEqual([]);
+  });
+
+  it('is posted by the server itself on a Monday', async () => {
+    const { w, fay, posted } = await world();
+    await fay.api.setSlackLink('shop', { as: fay.as, webhookUrl: HOOK });
+    posted.length = 0;
+    await w.s.close();
+    const ahead = toMonday(9);
+    const next = await startServer(w.s.dbPath, () => new Date(Date.now() + ahead), {
+      ...{ auth: 'required', managedRuns: 'on' },
+      post: async (url, init) => {
+        posted.push({ url, text: (JSON.parse(init.body as string) as { text: string }).text });
+        return { status: 200 };
+      },
+    });
+    try {
+      await vi.waitFor(() =>
+        expect(posted.filter((p) => p.text.startsWith('Last week'))).toEqual([
+          { url: HOOK, text: 'Last week in shop: 1 chat finished by 1 AI' },
+        ]),
+      );
+    } finally {
+      await next.close();
+    }
   });
 });

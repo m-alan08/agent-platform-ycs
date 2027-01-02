@@ -336,22 +336,26 @@ const some = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one
 
 /** One line. What did not happen is left out; empty when nothing did. */
 export function dailyWords(d: Daily): string {
-  const parts = [
+  const parts = countParts(d);
+  return parts.length ? `Yesterday: ${parts.join(' · ')}` : '';
+}
+
+/** What was counted, each kind in a few words. What did not happen is left out. */
+export const countParts = (d: Daily): string[] =>
+  [
     d.chats && `${some(d.chats, 'chat')} finished by ${some(d.ais, 'AI')}`,
     d.opened
       ? `${some(d.opened, 'pull request')} opened${d.merged ? `, ${d.merged} merged` : ''}`
       : d.merged && `${some(d.merged, 'pull request')} merged`,
     d.answered && `${some(d.answered, 'question')} between AIs answered`,
     d.handovers && `${some(d.handovers, 'handover')} at a limit`,
-  ].filter(Boolean);
-  return parts.length ? `Yesterday: ${parts.join(' · ')}` : '';
-}
+  ].filter((p): p is string => !!p);
 
 /** A run that waited longer than this for its end is not counted: no day reads every run. */
 const RUN_DAYS = 30;
 
 /** What was done in `projectId` from `from` until `to`. */
-function dailyOf(ctx: Ctx, projectId: string, from: string, to: string): Daily {
+export function dailyOf(ctx: Ctx, projectId: string, from: string, to: string): Daily {
   const n = (sql: string, ...more: string[]) =>
     ctx.db.get<{ n: number }>(sql, projectId, from, to, ...more)!.n;
   const since = new Date(Date.parse(from) - RUN_DAYS * 24 * 3_600_000).toISOString();

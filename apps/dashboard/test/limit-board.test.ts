@@ -104,3 +104,20 @@ describe("one AI on the founder's board of limits", () => {
     expect(paid.rows.map((r) => r.label)).toEqual(['Monthly limit']);
   });
 });
+
+describe('a teammate’s limit that resets soon with much unused', () => {
+  it('has the same one line on the founder’s board, and none otherwise', () => {
+    const rows = (percent: number, hours: number) =>
+      boardAi(
+        ai({
+          usage: usage({
+            windows: [{ kind: 'week', usedPercent: percent, resetsAt: inHours(hours) }],
+          }),
+        }),
+        NOW,
+      ).rows.map((r) => r.left);
+    expect(rows(55, 5)).toEqual(['45% left, resets in 5 h']);
+    expect(rows(20, 5)).toEqual(['80% left, resets in 5 h']);
+    expect(rows(20, 30)).toEqual([undefined]);
+  });
+});

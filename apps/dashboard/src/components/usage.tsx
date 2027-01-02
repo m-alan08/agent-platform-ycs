@@ -67,6 +67,7 @@ export function Limits({ rows }: { rows: UsageRow[] }) {
           </div>
           {r.resets && <p className="mt-1 text-2xs text-muted">{r.resets}</p>}
           {r.pace && <p className="mt-0.5 text-2xs text-muted">{r.pace}</p>}
+          {r.left && <p className="mt-0.5 text-2xs text-muted">{r.left}</p>}
         </li>
       ))}
     </ul>

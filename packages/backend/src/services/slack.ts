@@ -18,10 +18,13 @@ import {
   iso,
   resolveProject,
 } from '@ycs/storage';
+import { isShown } from './channel-ais';
+import { countParts, dailyOf } from './channel-events';
 import { isFounder } from './files';
 import type { Post } from './outbound';
 
-type Saved = { needs: boolean; by: string; at: string; failed?: number };
+/** `week`: the Monday (UTC) whose line of the week was said. */
+type Saved = { needs: boolean; by: string; at: string; failed?: number; week?: string };
 type Row = { webhook_url: string; doc: string };
 
 /** Nothing but Slack's own address for these, so that the server cannot be made to write elsewhere. */
@@ -116,6 +119,58 @@ const plain = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').repl
 export const slackDaily = (ctx: Ctx, post: Post, projectId: string, words: string) =>
   say(ctx, post, projectId, plain(words));
 
+const DAY_MS = 24 * HOUR_MS;
+/** On a Monday from this hour on (UTC: the server knows nobody's time zone). */
+const WEEK_HOUR = 8;
+/** A pull request that is open for longer than this is counted as stuck, as on the owner's page of the week. */
+const STUCK_DAYS = 3;
+
+/**
+ * The week before, once on Monday morning, for every project with a channel: the repository's name
+ * and counts of what the server recorded. As the line of the day: no person, no AI, no title, no
+ * text. A week in which nothing happened and nothing is stuck has no line, and a Monday on which
+ * the server was off is not made up for.
+ */
+export async function slackWeekly(ctx: Ctx, post: Post): Promise<void> {
+  if (ctx.quiet) return;
+  const now = ctx.now();
+  if (now.getUTCDay() !== 1 || now.getUTCHours() < WEEK_HOUR) return;
+  const to = `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
+  const from = new Date(Date.parse(to) - 7 * DAY_MS).toISOString();
+  const week = to.slice(0, 10);
+  const due = ctx.db.all<{ id: string; name: string }>(
+    `SELECT p.id, json_extract(p.doc, '$.name') AS name FROM slack_links s
+       JOIN projects p ON p.id = s.project_id
+      WHERE coalesce(json_extract(s.doc, '$.week'), '') <> ?
+        AND coalesce(json_extract(s.doc, '$.failed'), 0) < ?`,
+    week,
+    GIVES_UP,
+  );
+  for (const p of due) {
+    // Said once, whether or not it arrives: nothing is tried again.
+    ctx.db.run(
+      `UPDATE slack_links SET doc = json_set(doc, '$.week', ?) WHERE project_id = ?`,
+      week,
+      p.id,
+    );
+    const stuck = ctx.db.get<{ n: number }>(
+      `SELECT count(*) AS n FROM chat_branches b JOIN chats c ON c.id = b.chat_id
+        WHERE c.project_id = ? AND json_extract(b.pull_request, '$.state') = 'open'
+          AND json_extract(b.pull_request, '$.openedAt') < ? AND ${isShown('c.id')}`,
+      p.id,
+      new Date(now.getTime() - STUCK_DAYS * DAY_MS).toISOString(),
+    )!.n;
+    const parts = [
+      ...countParts(dailyOf(ctx, p.id, from, to)),
+      ...(stuck
+        ? [`${stuck} pull request${stuck === 1 ? '' : 's'} open for more than ${STUCK_DAYS} days`]
+        : []),
+    ];
+    if (parts.length)
+      await say(ctx, post, p.id, plain(`Last week in ${p.name}: ${parts.join(' · ')}`));
+  }
+}
+
 /** That something waits for this person, and where. Not what. */
 export async function slackNeeds(
   ctx: Ctx,
@@ -175,6 +230,7 @@ export async function setSlackLink(
       at: iso(ctx),
       // A new address starts anew.
       ...(req.webhookUrl === undefined && before?.failed ? { failed: before.failed } : {}),
+      ...(before?.week ? { week: before.week } : {}),
     };
     if (req.webhookUrl === undefined)
       ctx.db.run('UPDATE slack_links SET doc = ? WHERE project_id = ?', JSON.stringify(next), p.id);
