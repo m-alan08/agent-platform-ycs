@@ -169,6 +169,10 @@ export function became(q: AgentQuestion, decides: boolean): string | null {
   }
 }
 
+/** Only what the chat's person wrote themselves: not what a teammate whom they let in wrote. */
+export const canEdit = (e: ChatEntry, own: boolean): boolean =>
+  own && e.type === 'message' && !e.by;
+
 /** The last part of a turn. What comes from other chats after an answer does not move its buttons. */
 export function endsTurn(entries: ChatEntry[], index: number): boolean {
   const aside = (e: ChatEntry) => e.type === 'question' || e.type === 'reply';

@@ -402,3 +402,31 @@ it('a teammate who was let in writes so many messages a day in a chat, and no mo
   await send(x.ann, 'Mine');
   expect((await w.answer(x.annBot, { ok: { reply: 'Yours.' } }))?.runId).toBeTruthy();
 });
+
+it('a chat’s owner edits their own messages, and not what the teammate they let in wrote', async () => {
+  const x = await world();
+  const { chat } = await x.start('Plan the sale');
+  await x.ann.api.letIn(chat.id, { as: x.ann.as, to: x.writer.id, write: true });
+  await x.writer.api.sendToChat(chat.id, { as: x.writer.as, text: 'What about May?' });
+  await w.answer(x.annBot, { ok: { reply: 'May works.' } });
+  const messages = async () =>
+    (await x.ann.api.getChat(chat.id)).entries.filter((e) => e.type === 'message');
+  const [hers, his] = await messages();
+  expect(his).toMatchObject({ text: 'What about May?', by: { name: 'wes' } });
+  // Not in his name, and not over his words.
+  await expect(
+    x.ann.api.sendToChat(chat.id, { as: x.ann.as, text: 'What about June?', editOf: his!.id }),
+  ).rejects.toMatchObject({ status: 403, message: 'Only your own messages can be edited.' });
+  expect((await messages())[1]).toEqual(his);
+  expect(his!.versions).toBeUndefined();
+  // Her own she edits as before.
+  await x.ann.api.sendToChat(chat.id, {
+    as: x.ann.as,
+    text: 'Plan the big sale',
+    editOf: hers!.id,
+  });
+  expect((await messages())[0]).toMatchObject({
+    text: 'Plan the big sale',
+    versions: { index: 1 },
+  });
+});

@@ -607,6 +607,18 @@ try {
     ) || (await mayas.locator('#chat').getByText('Bob', { exact: true }).count()) > 0,
     'let in to write: in the owner’s chat the message is marked as the teammate’s',
   );
+  await mayas.locator('#chat').getByText('The second week.').first().waitFor();
+  const pencils = (text: string) =>
+    mayas
+      .locator('#chat .group')
+      .filter({ hasText: text })
+      .getByRole('button', { name: 'Edit message' })
+      .count();
+  await mayas.locator('#chat').getByRole('button', { name: 'Edit message' }).first().waitFor();
+  check(
+    (await pencils('Plan the launch')) === 1 && (await pencils('Which week in June?')) === 0,
+    'let in to write: the owner edits their own message, and has no pencil on the teammate’s',
+  );
   await look(bobs, 'let-in-write');
   await look(mayas, 'let-in-owner');
 
@@ -674,6 +686,16 @@ try {
     'who knows: she is told that Bob asks, not an AI of his name',
   );
   await look(mayas, 'who-knows-allow');
+  await mayas.setViewportSize(WIDE);
+  const line = await Promise.all(
+    [/^Allow /, /^Always allow /, /^Dismiss /].map((name) =>
+      asks.getByRole('button', { name }).boundingBox(),
+    ),
+  );
+  check(
+    line.every((b) => !!b && Math.abs(b.y - line[0]!.y) < 2),
+    `who knows: Allow, Always allow and Dismiss stand on one line in the sidebar at 1280 (${line.map((b) => b && `${Math.round(b.x)},${Math.round(b.y)} ${Math.round(b.width)}`).join(' | ')})`,
+  );
   await asks.getByRole('button', { name: /^Allow / }).click();
   let solved = 0;
   for (let i = 0; i < 20 && !solved; i++) {
@@ -1134,6 +1156,9 @@ try {
     'Please check the price',
     'Tidied.',
     'Raised.',
+    // What Bob typed in his own chat for whoever knows the file, and what Maya's AI answered.
+    'why is the total rounded',
+    'Cents are rounded',
   ];
   const leaked = WRITTEN.filter((t) => `${seen} ${inChannel}`.includes(t));
   check(
@@ -1149,9 +1174,27 @@ try {
     /Asks Maya’s Claude/.test(inChannel) && !/Bob’s Claude/.test(inChannel),
     'channel: what Bob asked himself stands there as his, not as his AI’s',
   );
-  // What went from one chat to a teammate's AI is between AIs, and the project sees that: said here, not judged.
-  console.log(
-    `      (of the question to "who knows" she sees in the channel: question ${/why is the total rounded/.test(inChannel)}, answer ${/Cents are rounded/.test(inChannel)}; on the Team page: question ${/why is the total rounded/.test(seen)}, answer ${/Cents are rounded/.test(seen)})`,
+  // What a person typed in their own chat for a teammate's AI is of those two chats: the project is
+  // told that it was asked, and nothing of what.
+  check(
+    /Bob asked Maya's AI\./.test(inChannel) &&
+      !/why is the total rounded|Cents are rounded/.test(`${seen} ${inChannel}`),
+    'privacy: of what Bob asked whoever knows the file, a teammate with no part sees that he asked, and neither the question nor the answer',
+  );
+  // Who asked, whose AI answered and the owner read both where they did before.
+  const readers: string[] = [];
+  for (const page of [bobs, mayas, adams]) {
+    await go(page, '/team');
+    await page
+      .getByText(/why is the total rounded here\?/)
+      .first()
+      .waitFor({ timeout: 8000 })
+      .catch(() => {});
+    readers.push(await texts(page));
+  }
+  check(
+    readers.every((t) => /why is the total rounded here\?/.test(t) && /Cents are rounded/.test(t)),
+    'privacy: Bob, Maya and the owner still read the question and its answer on the Team page',
   );
   check(
     !errors.length,

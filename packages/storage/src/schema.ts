@@ -1161,4 +1161,14 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE pull_request_needs ADD COLUMN asked_run TEXT;
   ALTER TABLE pull_request_needs ADD COLUMN asked_commit TEXT;
   `,
+  // What a person asked a teammate's AI from their own chat is of the two chats. Until now its answer
+  // was also written into the project's channel, where every member reads and searches: those go.
+  `
+  DELETE FROM messages WHERE id IN (
+    SELECT p.id FROM channel_posts p JOIN agent_questions q ON p.event_key = 'answer:' || q.id
+     WHERE q.post_id IS NULL AND json_extract(q.doc, '$.askedBy') IS NULL);
+  DELETE FROM channel_posts WHERE id IN (
+    SELECT p.id FROM channel_posts p JOIN agent_questions q ON p.event_key = 'answer:' || q.id
+     WHERE q.post_id IS NULL AND json_extract(q.doc, '$.askedBy') IS NULL);
+  `,
 ];

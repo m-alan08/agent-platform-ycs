@@ -51,6 +51,7 @@ import {
   type Pick,
   counts,
   drawer,
+  canEdit,
   canReview,
   endsTurn,
   reviewsAt,
@@ -346,7 +347,7 @@ function ChatView({ id }: { id: string }) {
               deleted={!!erasesAt}
               own={own}
               onDecided={res.reload}
-              onEdit={own && !busy ? (text) => send({ text, editOf: e.id }) : undefined}
+              onEdit={canEdit(e, own) && !busy ? (text) => send({ text, editOf: e.id }) : undefined}
               onShow={show}
               branch={i === lastChange && !erasesAt ? branch : undefined}
               onGithub={!!branch}

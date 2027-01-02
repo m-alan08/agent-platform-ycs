@@ -23,7 +23,7 @@ import { type PostRow, erasePost, postRow, sendMessage } from '@ycs/messaging';
 import { aiOfPlace, isShown } from './channel-ais';
 import type { Names } from './channels';
 import { type Meeting, meetingsOf } from './overlaps';
-import { type Question, isOwn } from './question-store';
+import { type Question, isOwn, isPrivate, readsQuestion } from './question-store';
 
 type Stored =
   | {
@@ -247,7 +247,8 @@ export function tellQuestion(ctx: Ctx, q: Question): void {
     tell(ctx, q.projectId, key, { type: 'question', questionId: q.id }, [q.fromChatId, q.toChatId]);
   // Its state is read from the question itself.
   else ctx.emit('channel.updated', q.projectId, there.conversation_id);
-  if (q.state === 'answered' && q.answer) tellAnswer(ctx, q, byKey(ctx, key));
+  // What a person asked from their own chat is answered in the two chats, and nowhere else.
+  if (q.state === 'answered' && q.answer && !isPrivate(q)) tellAnswer(ctx, q, byKey(ctx, key));
 }
 
 /** In its thread, by the AI that answered. */
@@ -596,6 +597,18 @@ export function eventView(
       const a = by
         ? from
         : { ...from, author: { kind: 'person' as const, ...q.fromOwner } satisfies PostAuthor };
+      // And what they wrote is their chat's: the project is told that they asked, not what.
+      const asked = { fromOwnerId: q.fromOwner.id, toOwnerId: q.toOwner?.id ?? null };
+      if (!readsQuestion({ ...asked, ...(by ? { askedBy: by } : {}) }))
+        return {
+          author: a.author,
+          body: `${q.fromOwner.name} asked ${q.toOwner ? `${q.toOwner.name}'s` : 'an'} AI.`,
+          event: {
+            type: e.type,
+            state: q.state,
+            about: [{ author: a.author }, { author: b.author }],
+          },
+        };
       return {
         author: a.author,
         body: q.text,

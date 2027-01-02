@@ -12,6 +12,7 @@ import {
   asks,
   familiesOf,
   became,
+  canEdit,
   canReview,
   cannotRead,
   findingPlace,
@@ -430,5 +431,20 @@ describe('who asks, in the row of a question', () => {
   it('names the person alone when they asked themselves, as of "who knows" a path', () => {
     expect(asks(q('Bob'), true)).toBe('Bob asks');
     expect(asks(q('Bob'), false)).toBe('Bob asks Maya');
+  });
+});
+
+describe('canEdit', () => {
+  const message = (by?: { id: string; name: string }): ChatEntry => ({
+    ...{ type: 'message', id: 'cmg_1', text: 'Plan the sale', teammates: [] },
+    at: '2027-01-02T00:00:00.000Z',
+    ...(by ? { by } : {}),
+  });
+  it('is for the chat’s person, and only for what they wrote themselves', () => {
+    expect(canEdit(message(), true)).toBe(true);
+    // A teammate whom they let in wrote it: it stays as it was written.
+    expect(canEdit(message({ id: 'dev_2', name: 'Bob' }), true)).toBe(false);
+    // Somebody who only reads the chat edits nothing.
+    expect(canEdit(message(), false)).toBe(false);
   });
 });

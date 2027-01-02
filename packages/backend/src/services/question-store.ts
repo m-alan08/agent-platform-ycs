@@ -10,7 +10,7 @@ import {
   type QuestionState,
   type Run,
 } from '@ycs/protocol';
-import { type Ctx, iso } from '@ycs/storage';
+import { type Ctx, iso, readsChatsOf } from '@ycs/storage';
 import { aiOfPlace } from './channel-ais';
 import type { Cause } from './chat-order';
 
@@ -158,6 +158,18 @@ export function mayAnswer(ctx: Ctx, r: Pick<Run, 'question'>): boolean {
 
 /** What a teammate writes and what their AIs ask are allowed apart: neither stands for the other. */
 export const byPerson = (q: Pick<Question, 'postId' | 'askedBy'>) => !!q.postId || !q.askedBy;
+
+/**
+ * What a person typed in their own chat for a teammate's AI, and its answer, are of those two chats:
+ * for the two of them and for the owner of the organization. What an AI asks by itself, and what a
+ * person writes in a channel, the project sees.
+ */
+export const isPrivate = (q: Pick<Question, 'postId' | 'askedBy'>) => !q.postId && !q.askedBy;
+/** Whether the caller reads what this question and its answer say. */
+export const readsQuestion = (
+  q: Pick<Question, 'postId' | 'askedBy'> & { fromOwnerId: string; toOwnerId: string | null },
+) => !isPrivate(q) || readsChatsOf(q.fromOwnerId) || (!!q.toOwnerId && readsChatsOf(q.toOwnerId));
+
 const alwaysTable = (q: Question) => (byPerson(q) ? 'question_always_people' : 'question_always');
 
 /** From now on this person's AIs answer that teammate without a click. Only where people sign in. */

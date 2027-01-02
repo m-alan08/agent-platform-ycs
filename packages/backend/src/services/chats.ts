@@ -2782,6 +2782,8 @@ function placeOf(
     return { text: req.text, parentId: req.after ? find(req.after).id : (newest?.id ?? null) };
   }
   const before = find(beside);
+  // What a teammate who was let in wrote stays as they wrote it.
+  if (req.editOf && before.by) throw forbidden('Only your own messages can be edited.');
   return {
     text: req.editOf ? req.text : before.text,
     parentId: before.parentId,
