@@ -7,7 +7,8 @@
 import { type Chat, type ChatPullRequest, KEEP_GREEN_TRIES } from '@ycs/protocol';
 import { AppError, type Ctx, conflict } from '@ycs/storage';
 import type { PullRequestNeeds } from '../identity/github';
-import { BREAK, chatRecord, sayForOwner } from './chats';
+import { BREAK, chatRecord, latestRun, sayForOwner } from './chats';
+import { type SavedPullRequest, needsSomething, shownPullRequest } from './pushes';
 
 /** How much of other people's text goes to the AI. */
 const COMMENTS = 10;
@@ -18,14 +19,44 @@ const CHECK_CHARS = 1200;
 interface Row {
   asked: number;
   asked_for: string | null;
+  /** The answer to the server's own last message, and the commit that was about. */
+  asked_run: string | null;
+  asked_commit: string | null;
   doc: string;
 }
 const rowOf = (ctx: Ctx, chatId: string, number: number) =>
   ctx.db.get<Row>(
-    'SELECT asked, asked_for, doc FROM pull_request_needs WHERE chat_id = ? AND number = ?',
+    `SELECT asked, asked_for, asked_run, asked_commit, doc FROM pull_request_needs
+      WHERE chat_id = ? AND number = ?`,
     chatId,
     number,
   );
+
+/**
+ * The server's own message about this commit has its answer, and that answer left no changes: the
+ * AI declined, or asked back. What the server and the worker saw, whatever the answer says.
+ */
+const unchanged = (ctx: Ctx, row: Row | undefined, pr: { commit: string }): boolean =>
+  !!row?.asked_run &&
+  row.asked_commit === pr.commit &&
+  !!ctx.db.get(
+    `SELECT 1 AS x FROM runs r WHERE r.id = ? AND json_extract(r.doc, '$.status') = 'succeeded'
+       AND NOT EXISTS (SELECT 1 FROM run_pushes p WHERE p.run_id = r.id)`,
+    row.asked_run,
+  );
+
+/**
+ * A pull request as its chat shows it. `asksYou`: the answer to "Keep this pull request green"
+ * changed nothing and is the last thing in the chat, so it is its person's turn.
+ */
+export function shownIn(ctx: Ctx, c: Chat, pr: SavedPullRequest): ChatPullRequest {
+  const shown = shownPullRequest(pr);
+  if (!needsSomething(pr)) return shown;
+  const row = rowOf(ctx, c.id, pr.number);
+  return unchanged(ctx, row, pr) && latestRun(ctx, c)?.id === row?.asked_run
+    ? { ...shown, asksYou: true }
+    : shown;
+}
 
 /** What the chat, and its lists, show of it: names and counts, none of the words. */
 export const shownNeeds = (
@@ -146,7 +177,7 @@ const wants = (pr: ChatPullRequest, needs: PullRequestNeeds, settled: boolean) =
 /**
  * "Keep this pull request green" is on: the server asks the chat's AI itself, a few times for one
  * pull request and once for one state of it. After that it waits for the person, like everything
- * else. True: it asked.
+ * else, and so it does as soon as an answer of the AI changed nothing. True: it asked.
  */
 export function keepGreen(
   ctx: Ctx,
@@ -162,10 +193,16 @@ export function keepGreen(
       const needs = JSON.parse(row.doc) as PullRequestNeeds;
       const state = stateOf(pr, needs);
       if (!c.keepGreen || !wants(pr, needs, true) || row.asked_for === state) return false;
+      // It was asked about this commit and changed nothing: whatever else turns up on it, the
+      // same question again gets the same answer. Its person has the next word.
+      if (unchanged(ctx, row, pr)) return false;
       if (!sayForOwner(ctx, c, fixMessage(pr, needs, { n: row.asked + 1 }), true)) return false;
       ctx.db.run(
-        'UPDATE pull_request_needs SET asked = asked + 1, asked_for = ? WHERE chat_id = ? AND number = ?',
+        `UPDATE pull_request_needs SET asked = asked + 1, asked_for = ?, asked_run = ?, asked_commit = ?
+          WHERE chat_id = ? AND number = ?`,
         state,
+        latestRun(ctx, c)?.id ?? null,
+        pr.commit,
         chatId,
         pr.number,
       );

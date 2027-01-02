@@ -20,7 +20,6 @@ import {
   type ChatFile,
   CHATS_PAGE,
   type ChatListItem,
-  type ChatPullRequest,
   type ChatSetMember,
   KeepChatRequest,
   USAGE_NEAR_PERCENT,
@@ -121,7 +120,8 @@ import {
 import { MERGED, type Meeting, meetingsOf, noteWork } from './overlaps';
 import { aiOfPlace, isShown } from './channel-ais';
 import { answerPause, isPaused, letGo, pauseOf, pauseOver, reportWork, runEnded } from './pauses';
-import { branchOfVersion, handedBase, needsSomething, shownPullRequest } from './pushes';
+import { shownIn } from './pull-request-needs';
+import { type SavedPullRequest, branchOfVersion, handedBase, needsSomething } from './pushes';
 import {
   type Question,
   askedAt,
@@ -466,8 +466,8 @@ function landedOf(ctx: Ctx, c: Chat): Pick<ChatListItem, 'landed' | 'pullRequest
      WHERE p.chat_id = ? ORDER BY p.rowid DESC LIMIT 1`,
     c.id,
   );
-  const pr = row?.pr ? (JSON.parse(row.pr) as ChatPullRequest) : undefined;
-  if (pr?.state === 'open' && needsSomething(pr)) return { pullRequest: shownPullRequest(pr) };
+  const pr = row?.pr ? (JSON.parse(row.pr) as SavedPullRequest) : undefined;
+  if (pr?.state === 'open' && needsSomething(pr)) return { pullRequest: shownIn(ctx, c, pr) };
   return pr?.state === 'merged' || pr?.state === 'closed' ? { landed: pr.state } : {};
 }
 

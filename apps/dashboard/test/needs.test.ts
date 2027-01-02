@@ -51,6 +51,13 @@ describe('what waits for the person', () => {
     expect(prLine(running)).toBe('Checks running');
     expect(prLine({ ...open, checks: { state: 'passing', failing: [] } })).toBe('Checks pass');
     expect(prLine(open)).toBe(null);
+    // "Keep this pull request green" got an answer without a change: that is a question to them.
+    const asked = { ...failing, asksYou: true };
+    expect(whyOf(chat('a', {}, { pullRequest: asked }), none)).toBe('asks');
+    expect(whyOf(chat('a', { state: 'working' }, { pullRequest: asked }), none)).toBe(null);
+    expect(prNeeds(asked)).toBe(
+      'Checks fail: test, lint and 1 more · Asked you instead of changing it',
+    );
   });
 
   it('lists only one’s own, the most pressing first', () => {

@@ -192,6 +192,13 @@ export const ChatPullRequest = z.object({
   comments: z.number().int().min(0).optional(),
   /** It cannot be merged into its base as it is. */
   conflicts: z.boolean().optional(),
+  /**
+   * "Keep this pull request green" asked the chat's AI about this commit, and its answer changed
+   * nothing: that answer waits for its person, and the AI is not asked again for this commit. Gone
+   * once its person writes in the chat, and with the next commit. As the server saw it, not as the
+   * AI says.
+   */
+  asksYou: z.boolean().optional(),
 });
 export type ChatPullRequest = z.infer<typeof ChatPullRequest>;
 

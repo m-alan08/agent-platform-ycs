@@ -35,6 +35,7 @@ import {
 import { startServer } from '../packages/backend/test/helpers';
 import { checkPullRequests } from '../packages/backend/src/identity/pushes';
 import { savePullRequest } from '../packages/backend/src/services/pushes';
+import { waitingRows } from '../packages/backend/src/services/waiting';
 
 type Step = NonNullable<ConstructorParameters<typeof SimulatedExecutor>[0]>[number];
 let gh: FakeGithub;
@@ -957,6 +958,81 @@ describe('a pull request is followed', () => {
     expect((await x.me.updateChat(x.chat.id, { as: x.as, keepGreen: false })).keepGreen).toBe(
       undefined,
     );
+  });
+
+  const green = async () => {
+    const x = await opened();
+    broken(x.pull);
+    x.pull.comments = [];
+    x.pull.mergeable = true;
+    await x.me.updateChat(x.chat.id, { as: x.as, keepGreen: true });
+    const listed = async () => (await x.me.listChats()).find((c) => c.id === x.chat.id)!;
+    const sent = async () =>
+      (await x.said()).filter((t) => t.includes('Keep this pull request green'));
+    const me = x.as.id;
+    const waits = async () => waitingRows({ me, chats: await x.me.listChats() });
+    return { ...x, listed, sent, waits };
+  };
+
+  it('an answer to "Keep this pull request green" that changed nothing waits for its person, and is not asked again', async () => {
+    const x = await green();
+    await x.round();
+    expect(await x.sent()).toHaveLength(1);
+    // While its AI is at it, nothing waits for anybody.
+    expect((await x.listed()).pullRequest!.asksYou).toBeUndefined();
+    expect(await x.waits()).toEqual([]);
+    // The check contradicts what its person asked for: the AI changes nothing and asks.
+    await x.mac.work([{ ok: { reply: 'The check wants 5000, you asked for 3000. Which one?' } }]);
+    expect((await x.listed()).pullRequest).toMatchObject({ asksYou: true });
+    expect((await x.branch(x.chat.id))!.pullRequest).toMatchObject({ asksYou: true });
+    // It is told like everything else that needs them, without a word of the chat.
+    expect(await x.waits()).toMatchObject([
+      { title: x.chat.title, body: 'Needs your answer', href: `/chats/${x.chat.id}` },
+    ]);
+    // Something else turns up on the same commit: the AI is not asked again, its person is.
+    x.pull.comments = [{ id: 9, login: 'maya', body: 'And rename it.', path: 'b.txt', line: 1 }];
+    await x.round();
+    await x.round();
+    expect(await x.sent()).toHaveLength(1);
+    expect((await x.listed()).pullRequest).toMatchObject({ asksYou: true, comments: 1 });
+
+    // Its person answers: the chat goes on, and needs them no more.
+    x.pull.comments = [];
+    await x.me.sendToChat(x.chat.id, { as: x.as, text: 'Use 5000.' });
+    expect((await x.listed()).pullRequest!.asksYou).toBeUndefined();
+    expect(await x.waits()).toEqual([]);
+    await x.mac.work([write('c.txt', 'c\n')]);
+    expect((await x.listed()).pullRequest!.asksYou).toBeUndefined();
+    // A new commit whose checks fail too: the try that is left.
+    await x.round();
+    expect((await x.sent()).at(-1)).toContain('2 of 2.');
+    await x.mac.work([{ ok: { reply: 'That one I would not change either.' } }]);
+    expect((await x.listed()).pullRequest).toMatchObject({ asksYou: true });
+    // Two at most, whatever comes.
+    await x.me.sendToChat(x.chat.id, { as: x.as, text: 'Then d.' });
+    await x.mac.work([write('d.txt', 'd\n')]);
+    await x.round();
+    await x.round();
+    expect(await x.sent()).toHaveLength(2);
+    expect((await x.listed()).pullRequest!.asksYou).toBeUndefined();
+  });
+
+  it('an answer that commits is nothing to ask its person about', async () => {
+    const x = await green();
+    await x.round();
+    await x.mac.work([write('c.txt', 'c\n')]);
+    expect((await x.listed()).pullRequest?.asksYou).toBeUndefined();
+    expect(await x.waits()).toEqual([]);
+    // Its checks fail too: the second time follows by itself.
+    await x.round();
+    expect((await x.sent()).at(-1)).toContain('2 of 2.');
+    expect(await x.sent()).toHaveLength(2);
+    // A person's own "Fix" that changed nothing is theirs already: nothing new waits.
+    await x.mac.work([write('d.txt', 'd\n')]);
+    await x.round();
+    await x.me.fixPullRequest(x.chat.id, { as: x.as });
+    await x.mac.work([{ ok: { reply: 'I see nothing to change.' } }]);
+    expect((await x.listed()).pullRequest!.asksYou).toBeUndefined();
   });
 
   it('is nobody else’s to read, fix or switch on', async () => {

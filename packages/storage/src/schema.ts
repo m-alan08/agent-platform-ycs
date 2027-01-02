@@ -1155,4 +1155,10 @@ export const MIGRATIONS: string[] = [
     doc TEXT NOT NULL
   );
   `,
+  // "Keep this pull request green": the answer to the server's own message, and the commit it was
+  // about. An answer that changed nothing waits for its person, and is not asked for again.
+  `
+  ALTER TABLE pull_request_needs ADD COLUMN asked_run TEXT;
+  ALTER TABLE pull_request_needs ADD COLUMN asked_commit TEXT;
+  `,
 ];

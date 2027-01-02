@@ -6,7 +6,10 @@ import type { ChatListItem, ChatPullRequest, PartOf } from '@ycs/protocol';
 import { api } from './api';
 
 export type Why =
-  /** Its AI asks its person something. */
+  /**
+   * Its AI asks its person something: in the middle of an answer, or with an answer to "Keep this
+   * pull request green" that changed nothing (`askedBack`).
+   */
   | 'asks'
   /** It stopped for a teammate's work on the same lines. */
   | 'paused'
@@ -25,9 +28,12 @@ export type Why =
 
 const ORDER: Why[] = ['asks', 'paused', 'blocked', 'failed', 'pr', 'news', 'ready'];
 
+/** Asked by the server to fix its pull request, its AI changed nothing: its answer waits. */
+export const askedBack = (c: ChatListItem) => c.status.state === 'done' && !!c.pullRequest?.asksYou;
+
 export function whyOf(c: ChatListItem, finished: ReadonlySet<string>): Why | null {
   const s = c.status;
-  if (s.asks) return 'asks';
+  if (s.asks || askedBack(c)) return 'asks';
   if (s.paused) return 'paused';
   if (s.computer === 'signed_out' || s.state === 'unavailable') return 'blocked';
   if (s.state === 'failed' || s.computer === 'failed') return 'failed';
@@ -54,6 +60,7 @@ export function prNeeds(pr: ChatPullRequest): string | null {
         : `${pr.comments} review comments`
       : null,
     pr.conflicts ? 'Conflicts' : null,
+    pr.asksYou ? 'Asked you instead of changing it' : null,
   ].filter(Boolean);
   return all.length ? all.join(' · ') : null;
 }
