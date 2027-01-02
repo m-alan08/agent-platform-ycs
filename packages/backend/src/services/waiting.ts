@@ -45,6 +45,9 @@ const asks = (q: AgentQuestion) =>
 const placeOf = (q: AgentQuestion) =>
   q.toChatId ? `/chats/${q.toChatId}` : q.post ? `/channels/${q.post.channelId}` : '/';
 
+/** Its AI answered "Keep this pull request green" without a change: as `whyOf` of the dashboard. */
+const askedBack = (c: ChatListItem) => c.status.state === 'done' && !!c.pullRequest?.asksYou;
+
 export function waitingRows(now: {
   me: string;
   questions?: AgentQuestion[];
@@ -61,13 +64,13 @@ export function waitingRows(now: {
       ...{ href: '/', tag: h.id, projectId: h.projectId },
     })),
     ...(now.chats ?? []).flatMap((c) =>
-      c.ownerId === now.me && (c.status.asks || c.status.paused)
+      c.ownerId === now.me && (c.status.asks || c.status.paused || askedBack(c))
         ? [
             {
               key: `${c.id}:asks:${c.updatedAt}`,
               title: c.title,
               // The chat's name and that it waits, never what is written in it.
-              body: c.status.asks ? 'Needs your answer' : 'Stopped for a teammate’s work',
+              body: c.status.paused ? 'Stopped for a teammate’s work' : 'Needs your answer',
               href: `/chats/${c.id}`,
               tag: c.id,
               projectId: c.projectId,

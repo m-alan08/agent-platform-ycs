@@ -130,8 +130,11 @@ export const someOf = (files: string[]) =>
 
 const isOwn = (q: AgentQuestion) => q.fromOwner.id === q.toOwner?.id;
 
+/** A person asked it themselves, in a channel or of "who knows" a path: the name is theirs, not an AI's. */
+const askedByPerson = (q: AgentQuestion) => !!q.post || q.fromName === q.fromOwner.name;
+
 export const asks = (q: AgentQuestion, received: boolean) =>
-  q.post // a person did, in a channel
+  askedByPerson(q)
     ? `${q.fromOwner.name} asks${received ? '' : ` ${q.toOwner?.name ?? 'a teammate'}`}`
     : isOwn(q)
       ? `${q.fromName} asks ${received ? 'from ' : ''}another chat`
@@ -166,6 +169,10 @@ export function became(q: AgentQuestion, decides: boolean): string | null {
   }
 }
 
+/** Only what the chat's person wrote themselves: not what a teammate whom they let in wrote. */
+export const canEdit = (e: ChatEntry, own: boolean): boolean =>
+  own && e.type === 'message' && !e.by;
+
 /** The last part of a turn. What comes from other chats after an answer does not move its buttons. */
 export function endsTurn(entries: ChatEntry[], index: number): boolean {
   const aside = (e: ChatEntry) => e.type === 'question' || e.type === 'reply';
@@ -176,10 +183,17 @@ export function endsTurn(entries: ChatEntry[], index: number): boolean {
 
 /**
  * Who can read a chat, in one line (1.26.0): its person, and on a shared server the founder. `shared`:
- * somebody else than the person is the founder.
+ * somebody else than the person is the founder. `letIn`: the teammate whom its person let into it.
  */
-export const readers = (_project: string, shared: boolean) =>
-  shared ? 'Only you and the founder can read this chat.' : 'Only you can read this chat.';
+export const readers = (_project: string, shared: boolean, letIn?: string) =>
+  // A teammate whom its person let in reads it too: "only you" would not be true.
+  letIn
+    ? shared
+      ? `You, ${letIn} and the founder can read this chat.`
+      : `You and ${letIn} can read this chat.`
+    : shared
+      ? 'Only you and the founder can read this chat.'
+      : 'Only you can read this chat.';
 
 /** Who answers next. Null: Auto. `extraCostOk`: they agreed that this model costs extra. */
 export type Pick = {

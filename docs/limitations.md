@@ -265,8 +265,8 @@ with a real AI.
   its branch until the yes, for pull requests Agentycs knows to be open. Only the first 500 changed files are matched. Without sign-in everybody counts as owner.
 - **The week** reads the newest 200 chats of each kind; pull requests from before this version have no opening time.
   There is no weekly mail: the server sends no mail.
-- None of the new screens has a browser test of its own or was seen with a real account. The 14 browser suites, which
-  cover the screens around them, passed on this build (2027-01-01).
+- Since 2027-01-02 these screens have browser suites of their own (`test:e2e:features-own`, `test:e2e:features-team`),
+  with stand-in AIs and a stand-in for GitHub. None was seen with a real account.
 
 ## Going back, issues, guide lines, let-in teammates, schedules, sets, phone, Slack, other systems (1.35.0)
 
@@ -288,7 +288,7 @@ a real AI, a real phone, a real push service, a real Slack, a Mac's menu bar, Wi
   request state, overlap titles and thinking. No files, not while an answer is under way, and 30 messages a day. Only
   with sign-in.
 - **Sent later**: to the minute; a repeating one that is more than an hour late is left out; no files; it stops after
-  3 failures in a row. "When a limit is about to reset unused" is not built.
+  3 failures in a row. Nothing is started by itself before a limit resets unused: the limits only say so (below).
 - **Several AIs at once**: no files; the model and mode are the first AI's; a takeover at a limit can put two chats of
   a set on one AI. Each uses its own plan.
 - **Nearly used up** acts at 80 % of the five-hour window only, counts an AI without a reading as having room, and is
@@ -306,7 +306,8 @@ a real AI, a real phone, a real push service, a real Slack, a Mac's menu bar, Wi
   Windows one: its build failed on GitHub's Windows machine at unpacking Node. That step is changed since; whether the
   build now passes shows at the next release. A Windows file in a draft is unsigned and untried: take it out before
   publishing until somebody tried it.
-- None of these screens has a browser test of its own.
+- These screens have browser suites since 2027-01-02 (see 1.32.0 above). In a private browser window there is no push:
+  the suite proves only that the page never says "On" without a subscription.
 
 ### Reviewed for security on 2027-01-01, by reading
 
@@ -334,3 +335,26 @@ once each, on one Mac, by one person's plans:
 - Found and fixed: after a wait of minutes the chat named another AI as going on than the one that did.
 - What this does not show: github.com itself, a phone, Slack, the screens (the scripts use no browser), two computers,
   ChatGPT and Cursor in these features, and any case a second time. One answer of an AI is a sample.
+
+### Changed on 2027-01-02 (1.36.0)
+
+- **"Keep this pull request green"**: an answer that changed nothing (the AI asked instead) now waits for its person
+  as "Needs your answer", and the AI is not asked again for that commit. The try still counts toward the two. If that
+  answer is made anew or taken over by another AI at a limit, this is not noticed. Not tried with a real AI yet.
+- **"Who knows"**: what a person asks from their own chat, and its answer, are read by them, the person whose AI is
+  asked and the organization's owner. The project's channel says only who asked whose AI; the answer is not posted
+  there, and answers posted there before were taken out. What an AI asks another AI by itself is still shown to the
+  project with its text. A teammate let into one of the two chats reads the question and answer there. Before this
+  day every member of the project could read both.
+- Only one's own messages can be edited: before, the owner of a chat could replace what a teammate they let in wrote.
+- **What is left before a reset**: one line in the limits ("45% left, resets in 5 h") when a five-hour window resets
+  within an hour or a weekly one within a day, more than 40 % is left and the reading is fresh. It starts nothing.
+- **The week in Slack**: one line on Monday from 08:00 UTC for a project with Slack connected, counts only. It is
+  skipped if the server is off all Monday; disconnecting and connecting again on a Monday repeats it; pull requests
+  from before 1.32.0 are never counted as stuck. There is still no mail. Never posted to a real Slack.
+- **Answering from Slack** is not built: it needs a Slack app with a public address for events, a check of Slack's
+  signature, and a link between a Slack user and a person made while signed in here. See `brain/Ideas.md`.
+- Push keys are set on the hosted server since 2027-01-02. No phone has subscribed yet.
+- Seen in the browser and left: after going back, the first answer still shows the open pull request, which holds
+  the later commits; while a chat waits at a limit, "Delivered" stands under a lone "Try again" and stays after
+  "Stopped"; trying a let-in teammate's message again makes a copy that does not say whose it was.

@@ -17,6 +17,8 @@ export interface UsageRow {
   tone: Tone;
   /** "Used up about 3:10 PM at this pace": the server's estimate, where it has one. */
   pace?: string;
+  /** "45% left, resets in 5 h": much of it is unused and the reset is close. */
+  left?: string;
 }
 
 export const toneOf = (percent: number | null): Tone =>
@@ -72,6 +74,33 @@ function paceOf(w: UsageWindow, pace: UsagePace[] | undefined, now: Date): { pac
     : {};
 }
 
+const MINUTE = 60_000;
+/** From how long before its reset a limit is looked at: an hour of the five, a day of the week. */
+const SOON: Partial<Record<UsageWindow['kind'], number>> = {
+  five_hour: 60 * MINUTE,
+  week: 24 * 60 * MINUTE,
+};
+/** More than this share unused is a lot. */
+const MUCH_LEFT = 40;
+
+/**
+ * That much of a limit is unused shortly before it resets. Only said of a reading taken within that
+ * same time, of an AI whose service takes work: an older one says nothing of what is left now. It
+ * starts nothing.
+ */
+export function leftOf(w: UsageWindow, usage: AgentUsage, now: Date): { left?: string } {
+  const soon = SOON[w.kind];
+  const t = now.getTime();
+  const ms = w.resetsAt ? Date.parse(w.resetsAt) - t : NaN;
+  const left = Math.round(100 - w.usedPercent);
+  if (!soon || !(ms > 0 && ms <= soon) || !(left > MUCH_LEFT)) return {};
+  if (usage.state === 'limited' || usage.refused || !(Date.parse(usage.reportedAt) >= t - soon))
+    return {};
+  const inTime =
+    ms < 60 * MINUTE ? `${Math.ceil(ms / MINUTE)} min` : `${Math.floor(ms / (60 * MINUTE))} h`;
+  return { left: `${left}% left, resets in ${inTime}` };
+}
+
 /**
  * Every limit that was read: the five hours first, then the plan's others, then each model's own. A
  * limit of the plan that has reset stays, empty; a model's is left out. Empty: nobody has read
@@ -85,13 +114,16 @@ export function usageRows(
   if (!u) return [];
   const kind = kindOf(ai);
   const order = { five_hour: 0, week: 1, other: 2 };
+  // At its limit nothing is left to use up: an estimate beside "Limit reached" would say otherwise.
+  const pace = u.state === 'limited' ? undefined : ai.pace;
   const plan = [...(u.windows ?? [])]
     .sort((a, b) => order[a.kind] - order[b.kind])
-    .map((w) =>
-      running(w, now)
-        ? { ...row(nameOf(kind, w), w, now), ...paceOf(w, ai.pace, now) }
-        : fresh(nameOf(kind, w), w, now),
-    );
+    .map((w) => {
+      if (!running(w, now)) return fresh(nameOf(kind, w), w, now);
+      const paced = paceOf(w, pace, now);
+      // One or the other: "used up before the reset" and "much is left" do not go together.
+      return { ...row(nameOf(kind, w), w, now), ...(paced.pace ? paced : leftOf(w, u, now)) };
+    });
   const models = (u.models ?? [])
     .filter((m) => running(m, now))
     .map((m) => row(modelName(m), m, now));

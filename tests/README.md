@@ -29,6 +29,10 @@ port 3317). They are not part of `pnpm check`.
   with stand-ins for GitHub, Docker and Claude. Nothing leaves this computer.
 - `pnpm test:e2e:mirror`: what an AI's own program does in a chat, its questions and their answers, in a browser.
 - `pnpm test:e2e:team`: the team page while AIs work, wait and talk. Starts its own temporary backend.
+- `pnpm test:e2e:features-own`: one person's chat through the screens of 1.32.0 and 1.35.0: what a pull request
+  needs, a second AI's review, limits and their pace, the brief at a takeover, going back, comments on lines, a chat
+  from an issue, a message sent later, several AIs at once, a line for the guide. Takes about four minutes: the
+  server sends what is scheduled once a minute.
 - `pnpm test:e2e:overlap`: the warning and the question when two AIs change the same. Starts its own temporary backend.
 - `pnpm test:e2e:behaviour`: what a person sees when clocks differ, an approval is refused or events
   keep arriving. Starts its own temporary backend.

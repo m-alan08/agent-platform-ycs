@@ -284,7 +284,7 @@ import {
 import { tellDaily } from './services/channel-events';
 import { type Post, post as postOut } from './services/outbound';
 import { subscribePush, unsubscribePush } from './services/push';
-import { setSlackLink, slackDaily, slackLink } from './services/slack';
+import { setSlackLink, slackDaily, slackLink, slackWeekly } from './services/slack';
 import { watchWaiting } from './services/waiting';
 import type { VapidKeys } from './services/web-push';
 import { nextShow, reportRefs, showRef, waitsToShow } from './services/shown';
@@ -2134,6 +2134,8 @@ export function createApp(opts: AppOptions) {
     } catch (e) {
       console.warn(`[ycs] channel: the day's post: ${(e as Error).message}`);
     }
+    // On a Monday morning, the week before. What fails may hold the channel's address: not logged.
+    void slackWeekly(ctx, post).catch(() => {});
     try {
       forgetBeforeUpdate(opts.dbPath, Date.now() - 7 * 24 * 3_600_000);
     } catch (e) {

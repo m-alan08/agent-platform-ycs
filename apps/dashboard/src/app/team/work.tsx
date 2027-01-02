@@ -159,8 +159,9 @@ export function Exchanges({ exchanges }: { exchanges: TeamExchange[] }) {
 function ExchangeRow({ e }: { e: TeamExchange }) {
   const chat = e.fromChatId ?? e.toChatId;
   const became = becameText(e);
-  // A server before 1.27.0 lists what a person asked in a channel here too.
-  const person = !e.fromChatId && e.fromName === e.fromOwner.name;
+  // A person asked it themselves: "who knows" a path from their chat, or, on a server before
+  // 1.27.0, in a channel. Then the name is theirs and not an AI's.
+  const person = e.fromName === e.fromOwner.name;
   return (
     <li className="px-4 py-3">
       <div className="flex gap-3 text-xs text-muted">

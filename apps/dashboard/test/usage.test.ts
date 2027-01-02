@@ -163,4 +163,90 @@ describe('when a limit is used up at this pace', () => {
       )[0]!.pace,
     ).toBeUndefined();
   });
+
+  it('says nothing once the AI is at its limit: there is nothing left to use up', () => {
+    const rows = usageRows(
+      {
+        provider: 'claude-code',
+        usage: usage({ state: 'limited', resetsAt: at(4), windows }),
+        pace: [{ kind: 'five_hour', usedUpAt: at(1) }],
+      },
+      NOW,
+    );
+    expect(rows[0]).toMatchObject({ label: 'Limit reached' });
+    expect(rows.map((r) => r.pace)).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+describe('a lot left shortly before a limit resets', () => {
+  const lefts = (
+    windows: AgentUsage['windows'],
+    more: Partial<AgentUsage> = {},
+    pace?: ChatAi['pace'],
+  ) =>
+    usageRows({ provider: 'claude-code', usage: usage({ windows, ...more }), pace }, NOW).map(
+      (r) => r.left,
+    );
+  const five = (usedPercent: number, hours: number) => ({
+    kind: 'five_hour' as const,
+    usedPercent,
+    resetsAt: at(hours),
+  });
+  const week = (usedPercent: number, hours: number) => ({
+    kind: 'week' as const,
+    usedPercent,
+    resetsAt: at(hours),
+  });
+
+  it('is one line under that limit: how much, and how long', () => {
+    expect(lefts([five(20, 0.75), week(55, 5.5)])).toEqual([
+      '80% left, resets in 45 min',
+      '45% left, resets in 5 h',
+    ]);
+    // The last minute is still a minute.
+    expect(lefts([five(0, 0.001)])).toEqual(['100% left, resets in 1 min']);
+  });
+
+  it('says nothing while the reset is far, or where little is left', () => {
+    // An hour for the five hours, a day for the week.
+    expect(lefts([five(20, 1.1), week(20, 25)])).toEqual([undefined, undefined]);
+    // More than 40% left.
+    expect(lefts([five(60, 0.5), week(60, 5)])).toEqual([undefined, undefined]);
+    expect(lefts([five(59, 0.5), week(59, 5)])).toEqual([
+      '41% left, resets in 30 min',
+      '41% left, resets in 5 h',
+    ]);
+    // Nobody said when it resets, or it has reset already.
+    expect(lefts([{ kind: 'week', usedPercent: 10, resetsAt: null }, five(10, -1)])).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it('says nothing of what it cannot know', () => {
+    // A reading from before the time that counts says nothing of what is left now.
+    expect(lefts([five(20, 0.5)], { reportedAt: at(-1.5) })).toEqual([undefined]);
+    expect(lefts([week(20, 5)], { reportedAt: at(-25) })).toEqual([undefined]);
+    expect(lefts([week(20, 5)], { reportedAt: at(-23) })).toEqual(['80% left, resets in 5 h']);
+    // Its service refuses work: room in these windows is no room.
+    expect(lefts([week(20, 5)], { state: 'limited' })).toEqual([undefined, undefined]);
+    expect(lefts([week(20, 5)], { refused: true })).toEqual([undefined]);
+    // A limit of another length, or of one model alone: not judged.
+    expect(lefts([{ kind: 'other', usedPercent: 5, resetsAt: at(0.5), span: 'day' }])).toEqual([
+      undefined,
+    ]);
+    const models = [{ kind: 'week' as const, usedPercent: 5, resetsAt: at(5), model: 'fable' }];
+    expect(lefts([week(90, 5)], { models })).toEqual([undefined, undefined]);
+    // Where the server expects it used up before the reset, that is said and not this.
+    const rows = usageRows(
+      {
+        provider: 'claude-code',
+        usage: usage({ windows: [week(50, 5)] }),
+        pace: [{ kind: 'week', usedUpAt: at(4) }],
+      },
+      NOW,
+    );
+    expect(rows[0]!.left).toBeUndefined();
+    expect(rows[0]!.pace).toMatch(/^Used up about/);
+  });
 });

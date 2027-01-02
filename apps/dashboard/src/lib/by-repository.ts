@@ -45,6 +45,10 @@ export const isAway = (c: ChatListItem, open: string) =>
   open !== `/chats/${c.id}` &&
   (c.status.state === 'done' || c.status.state === 'stopped');
 
+/** What the fold of such chats is called: only work with a pull request is "merged". */
+export const awayLabel = (chats: ChatListItem[]) =>
+  chats.every((c) => c.landed) ? 'Merged' : chats.some((c) => c.landed) ? 'Put away' : 'Not kept';
+
 /**
  * It is another person's turn: a teammate has its handover, or what its AI asked theirs, and has
  * not decided. Nothing in it is for its own person to do and no AI is at work, so it stands in a

@@ -9,6 +9,7 @@ import { api } from '@/lib/api';
 import { channelsIn } from '@/lib/channels';
 import {
   type ChatGroup,
+  awayLabel,
   FEW,
   byRepository,
   isAway,
@@ -424,7 +425,7 @@ function Chats({
       {!!away?.length && (
         <>
           <button type="button" aria-expanded={old} onClick={() => setOld(!old)} className={more}>
-            Merged <span className="tabular-nums">{away.length}</span>
+            {awayLabel(away)} <span className="tabular-nums">{away.length}</span>
           </button>
           {old && <ChatLinks chats={away} team={team} />}
         </>

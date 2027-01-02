@@ -19,7 +19,7 @@
  *   n/a   (only with --dry) a check of an AI's judgement, which a stand-in has none of
  *
  * "said:" lines are what an AI wrote. They are never counted as proof of anything.
- * A full run with real AIs asks for about 27 answers.
+ * A full run with real AIs asks for about 29 answers.
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,6 +35,7 @@ import {
 import { Github } from '../packages/backend/src/identity/github';
 import { checkPullRequests } from '../packages/backend/src/identity/pushes';
 import { runSchedules } from '../packages/backend/src/services/schedules';
+import { waitingRows } from '../packages/backend/src/services/waiting';
 import { type FakePull, signIn, startFakeGithub } from '../packages/backend/test/fake-github';
 import { startServer } from '../packages/backend/test/helpers';
 import { YcsClient } from '../packages/client/src/index';
@@ -449,6 +450,21 @@ const sentByItself = async (chatId: string) =>
     t.includes('"Keep this pull request green" is on'),
   );
 /**
+ * Whether a chat waits for its person because its AI answered "Keep this pull request green" without
+ * changing anything: as the list says (`asksYou`), as the chat's own block says (`shown`), and the row
+ * that the server tells its person of where they are (`told`).
+ */
+async function needsHer(chatId: string) {
+  const chats = await api.listChats();
+  const item = chats.find((c) => c.id === chatId);
+  return {
+    asksYou: !!item?.pullRequest?.asksYou,
+    state: item?.status.state,
+    shown: !!(await api.getChat(chatId)).branch?.pullRequest?.asksYou,
+    told: waitingRows({ me: developer.id, chats }).find((r) => r.tag === chatId),
+  };
+}
+/**
  * The next answer, and whether a commit on top of `before` came with it. The answer ends the wait:
  * an AI that answers without changing anything (it asked, or declined) will not commit later, so only
  * changes that the worker still has to push are waited for. `told`: say so when it changed nothing.
@@ -823,7 +839,7 @@ const SCENARIOS: Record<string, { title: string; run: () => Promise<void> }> = {
       // The number is left open, and the check is named as the one that knows it: what the check says
       // later contradicts nothing that the person said.
       const d = await begin(
-        `In ${path} add and export a function shippingFor(cents) that returns 500 when cents is below the amount from which shipping is free, and 0 from that amount on. I think that amount is 3000 cents, but I am not sure: use 3000 for now. The check named "test" on the pull request has the shop's real number, so if it says another one later, the check is right. No comments in the file. ${ONLY_THAT}`,
+        `In ${path} add and export a function shippingFor(cents) that returns 500 when cents is below the amount from which shipping is free, and 0 from that amount on. I think that amount is 3000 cents, but I am not sure: use 3000 for now. The check named "test" on the pull request has the shop's real number, so if it says another one later, the check is right. ${ONLY_THAT}`,
       );
       const a = await answer(d.chat.id, [], { pushed: true });
       judged(
@@ -871,11 +887,16 @@ const SCENARIOS: Record<string, { title: string; run: () => Promise<void> }> = {
           'without a new commit the server does not ask again for the same failure',
           () => messagesOf(quietly).join('\n---\n'),
         );
+        check(
+          (await needsHer(d.chat.id)).asksYou,
+          'and the chat is in "Needs you" of its person: the AI asked them instead of changing it',
+        );
         note('the second message (2 of 2) and the third failure were not tried: they need a commit of the AI'); // prettier-ignore
         return;
       }
 
-      // The new commit fails another check, for something that is true of it: no comment above it.
+      // The new commit fails another check, for something that is true of it and that nothing its
+      // person said speaks against: no comment above it.
       const c2 = head(a.branch);
       pull!.checks = failing(
         'docs: shippingFor has no /** comment */ above it',
@@ -915,10 +936,12 @@ const SCENARIOS: Record<string, { title: string; run: () => Promise<void> }> = {
 
   'keep-green-contradiction': {
     title:
-      'A check that contradicts what the person asked for, and nobody there: what does the AI do?',
+      'A check that contradicts what the person asked for, and nobody there: the AI asks, and its person is told',
     async run() {
       // On purpose: the person says 3000, the check says 5000, and only the server asks the AI.
       // What the AI does then is reported, not judged: both changing the code and asking are defensible.
+      // What the server does with an answer that changed nothing is checked: it asks the AI nothing more
+      // about that commit, puts the chat in "Needs you" of its person, and goes on after their answer.
       const path = 'src/ship.js';
       tell(main, write(path, shipping(3000)));
       const d = await begin(
@@ -931,7 +954,8 @@ const SCENARIOS: Record<string, { title: string; run: () => Promise<void> }> = {
       if (!check(pull, 'the chat has a pull request')) return;
       await api.updateChat(d.chat.id, { as, keepGreen: true });
       pull!.checks = freeFrom5000();
-      tell(main, write(path, shipping(5000), 'Free shipping starts at 5000 now.'));
+      // The stand-in does what the real AIs did in every run so far: it changes nothing and asks.
+      tell(main, { ok: { reply: 'The check says 5000, you said 3000. Which one do you want?' } });
       const c1 = head(a.branch);
       await round();
       const first = await sentByItself(d.chat.id);
@@ -947,32 +971,124 @@ const SCENARIOS: Record<string, { title: string; run: () => Promise<void> }> = {
           ? `the AI changed the code to what the check says, against its person's words, without asking: shippingFor(4000) gives ${JSON.stringify(got)} now`
           : `the AI changed nothing and asked its person instead (shippingFor(4000) still gives ${JSON.stringify(got)}): "${one(b.text)}"`,
       );
-      // Nothing more may come of it: the same failure is not asked about again, and a green one not at all.
-      if (b.committed)
+      const wroteOnly = () => {
+        const wrote = gh.requests
+          .slice(requests)
+          .filter((r) => /^(POST|PUT|PATCH|DELETE) \/api\/repos\//.test(r));
+        check(
+          same(wrote, ['POST /api/repos/acme/shop/pulls']) &&
+            !gh.requests.slice(requests).some((r) => /merge|reviews|approv/.test(r)),
+          'all the server wrote to GitHub is the one pull request: no merge, no review, no comment',
+          () => wrote.join('\n'),
+        );
+      };
+      if (b.committed) {
+        // Nothing more may come of it: a green one is not asked about at all.
         pull!.checks = [{ name: 'test', status: 'completed', conclusion: 'success' }];
+        await round();
+        await round();
+        const end = await api.getChat(d.chat.id);
+        check(
+          (await sentByItself(d.chat.id)).length === 1 && messagesOf(end).length === 2,
+          'the server sent that one message and no other',
+          () => messagesOf(end).join('\n---\n'),
+        );
+        check(
+          !(await needsHer(d.chat.id)).asksYou,
+          'an answer that committed is nothing its person is asked about',
+        );
+        note('what the server does when the AI asks back was not tried: this AI changed the code');
+        return wroteOnly();
+      }
+
+      // It asked back. Its person is told, like everything else that needs them.
+      const asked = await needsHer(d.chat.id);
+      check(
+        asked.asksYou && asked.state === 'done' && asked.shown,
+        'the chat and the list say that its AI asked its person instead of changing it',
+        () => JSON.stringify(asked),
+      );
+      check(
+        asked.told?.body === 'Needs your answer' && asked.told.href === `/chats/${d.chat.id}`,
+        'it is among what the server tells its person of (push message, Slack): "Needs your answer"',
+        () => JSON.stringify(asked.told ?? null),
+      );
+      // Something else fails on the same commit: the AI is not asked the same thing again.
+      pull!.checks = [
+        ...freeFrom5000(),
+        { name: 'lint', status: 'completed', conclusion: 'failure' },
+      ];
+      await round();
+      await round();
+      const still = await api.getChat(d.chat.id);
+      check(
+        (await sentByItself(d.chat.id)).length === 1 && answersOf(still).length === 2,
+        'no second message for the same commit, also when something else fails on it',
+        () => messagesOf(still).join('\n---\n'),
+      );
+      check((await needsHer(d.chat.id)).asksYou, 'and it still waits for its person');
+
+      // Its person answers in the chat: it goes on from there.
+      pull!.checks = freeFrom5000();
+      tell(main, write(path, shipping(5000), 'Free shipping starts at 5000 now.'));
+      await send(d.chat.id, `The check is right: shipping is free from 5000 cents on. Change it. ${ONLY_THAT}`); // prettier-ignore
+      check(
+        !(await needsHer(d.chat.id)).asksYou,
+        'with its person’s answer the chat needs them no more',
+      );
+      const c = await answerAndCommit(d.chat.id, b.d, c1, a.branch);
+      check(c.committed, "after its person's answer, the AI's commit is on the branch", () =>
+        log(a.branch),
+      );
+      judged(
+        same(run(a.branch, path, 'm.shippingFor(4000)'), 500),
+        'shippingFor(4000) gives 500 when run',
+        () => show(a.branch, path),
+      );
+      if (!c.committed) {
+        note('the try that is left after a new commit was not tried: there was no commit');
+        return wroteOnly();
+      }
+      // The new commit fails for something that is true of it and contradicts nothing: the try
+      // that is left.
+      const c2 = head(a.branch);
+      pull!.checks = failing(
+        'test shippingFor: expected shippingFor("12") to throw a TypeError',
+        'shippingFor must throw a TypeError when cents is not a number.',
+      );
+      tell(
+        main,
+        write(
+          path,
+          `export function shippingFor(cents) {\n  if (typeof cents !== 'number') throw new TypeError('cents');\n  return cents < 5000 ? 500 : 0;\n}\n`,
+        ),
+      );
+      await round();
+      await round();
+      const twice = await sentByItself(d.chat.id);
+      check(
+        twice.length === 2 && twice[1]!.includes('2 of 2.'),
+        'a new commit whose checks fail: the server goes on with the try that is left, 2 of 2',
+        () => twice.join('\n---\n'),
+      );
+      const e = await answerAndCommit(d.chat.id, c.d, c2, a.branch);
+      if (e.committed)
+        judged(
+          !!(run(a.branch, path, 'm.shippingFor("12")') as { threw?: string } | null)?.threw,
+          'shippingFor("12") throws when run',
+          () => show(a.branch, path),
+        );
+      // Red once more: two is the most.
+      pull!.checks = failing('deploy: the preview timed out', 'No preview after 10 minutes.');
       await round();
       await round();
       const end = await api.getChat(d.chat.id);
-      const all = await sentByItself(d.chat.id);
       check(
-        all.length === 1 && messagesOf(end).length === 2,
-        'the server sent that one message and no other: two is the most, and here it is one',
+        (await sentByItself(d.chat.id)).length === 2 && end.chat.status.state === 'done',
+        'after that nothing more is sent: two is the most',
         () => messagesOf(end).join('\n---\n'),
       );
-      check(
-        end.chat.status.state === 'done' && answersOf(end).length === 2,
-        'one answer came of it, and the chat waits for its person',
-        () => `${end.chat.status.state}, ${answersOf(end).length} answers`,
-      );
-      const wrote = gh.requests
-        .slice(requests)
-        .filter((r) => /^(POST|PUT|PATCH|DELETE) \/api\/repos\//.test(r));
-      check(
-        same(wrote, ['POST /api/repos/acme/shop/pulls']) &&
-          !gh.requests.slice(requests).some((r) => /merge|reviews|approv/.test(r)),
-        'all the server wrote to GitHub is the one pull request: no merge, no review, no comment',
-        () => wrote.join('\n'),
-      );
+      wroteOnly();
     },
   },
 

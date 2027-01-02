@@ -19,12 +19,12 @@ const SOCKETS = '/mnt/agentycs';
 const WEB = 'http://127.0.0.1:4318';
 
 /** What `docker` itself needs. This server's own settings, with its secrets, are not passed on. */
-const dockerEnv = () =>
+const dockerEnv = (): NodeJS.ProcessEnv =>
   Object.fromEntries(
     ['PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONFIG', 'DOCKER_CONTEXT', 'DOCKER_CERT_PATH']
       .concat('DOCKER_TLS_VERIFY', 'XDG_RUNTIME_DIR')
       .flatMap((k) => (process.env[k] === undefined ? [] : [[k, process.env[k]]])),
-  ) as Record<string, string>;
+  ) as NodeJS.ProcessEnv;
 
 export interface DockerOptions {
   image: string;

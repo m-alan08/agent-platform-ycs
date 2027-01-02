@@ -7,9 +7,10 @@ import { PushChatRequest, ReportPushRequest } from '@ycs/protocol';
 import { type Ctx, assertActor, conflict, doc, iso, notFound, projectScope } from '@ycs/storage';
 import { clashesOver, tellPullRequest } from './channel-events';
 import { chatOfReviewRun } from './chat-reviews';
-import { ownChat } from './chats';
+import { chatRecord, ownChat } from './chats';
 import { releaseClaimsForTask } from './claims';
 import { MERGED } from './overlaps';
+import { shownIn } from './pull-request-needs';
 import { letGo } from './pauses';
 import { ownerLookOf } from './rules';
 import { getRunRecord } from './runs';
@@ -409,7 +410,7 @@ export function branchOfVersion(ctx: Ctx, runs: Run[]): ChatBranch | undefined {
     name: r.branch,
     state: r.state === 'replaced' ? 'waiting' : r.state,
     ...(r.problem ? { problem: r.problem } : {}),
-    ...(pr ? { pullRequest: shownPullRequest(pr) } : {}),
+    ...(pr ? { pullRequest: shownIn(ctx, chatRecord(ctx, r.chat_id), pr) } : {}),
     canOpen:
       !nothing &&
       r.state === 'pushed' &&

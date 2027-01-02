@@ -97,6 +97,11 @@ const chat = (id: string, ownerId: string, status: object, more: object = {}) =>
     ...{ status: { state: 'working', ...status }, ...more },
   }) as ChatListItem;
 
+const askedBack = {
+  ...{ number: 7, url: 'https://github.com/a/b/pull/7', state: 'open', asksYou: true },
+  checks: { state: 'failing', failing: ['test'] },
+};
+
 describe('what the server tells of', () => {
   const now = {
     me: 'me',
@@ -117,6 +122,9 @@ describe('what the server tells of', () => {
       chat('e', 'me', { state: 'unavailable', computer: 'signed_out' }),
       chat('f', 'ana', { asks: true }),
       chat('g', 'ana', { state: 'stopped', paused: true }),
+      chat('h', 'me', { state: 'done' }, { pullRequest: askedBack }),
+      chat('i', 'ana', { state: 'done' }, { pullRequest: askedBack }),
+      chat('j', 'me', { state: 'working' }, { pullRequest: askedBack }),
     ],
   };
 
@@ -127,14 +135,16 @@ describe('what the server tells of', () => {
     expect(page.map((r) => r.key)).toEqual([
       ...['question_1', 'question_2', 'question_3', 'question_4', 'handover_1'],
       ...['a:asks:2027-01-01T10:00:00Z', 'b:asks:2027-01-01T10:00:00Z'],
+      'h:asks:2027-01-01T10:00:00Z',
     ]);
+    expect(page.at(-1)).toMatchObject({ body: 'Needs your answer', href: '/chats/h' });
     // Nothing of a teammate's chat, no note that the row does not show, and no endless text.
     const said = JSON.stringify(server);
     expect(said).not.toMatch(/Chat f|Chat g|Private note/);
     expect(Math.max(...server.map((r) => r.body.length))).toBe(200);
     // A message replaces the page's own notice of the same thing.
     expect(server.map((r) => r.tag)).toEqual([
-      ...['question_1', 'question_2', 'question_3', 'question_4', 'handover_1', 'a', 'b'],
+      ...['question_1', 'question_2', 'question_3', 'question_4', 'handover_1', 'a', 'b', 'h'],
     ]);
   });
 });

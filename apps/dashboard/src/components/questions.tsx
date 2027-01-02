@@ -110,7 +110,8 @@ function Decision({
                 aria-label={`Always allow ${q.fromOwner.name}’s questions`}
                 {...decide(api.allowQuestion, 'Always allowing…', { always: true })}
               >
-                Always allow
+                {/* The sidebar has room for one line of three short words. */}
+                {size === 'xs' ? 'Always' : 'Always allow'}
               </Button>
             )}
             {can.includes('dismiss') && (

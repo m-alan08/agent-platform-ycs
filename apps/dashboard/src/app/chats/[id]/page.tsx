@@ -46,11 +46,13 @@ import { EditMessage, SmallButton, Versions } from '@/components/versions';
 import { useAttention } from '@/components/attention';
 import { appName } from '@/lib/apps';
 import { api } from '@/lib/api';
+import { cx } from '@/lib/format';
 import { namesIn } from '@/lib/dictation';
 import {
   type Pick,
   counts,
   drawer,
+  canEdit,
   canReview,
   endsTurn,
   reviewsAt,
@@ -299,7 +301,13 @@ function ChatView({ id }: { id: string }) {
           hasParts={!!Object.keys(parts).length}
           onChange={res.reload}
         />
-        <p className="max-w-1/2 shrink-0 truncate text-xs text-muted">
+        <p
+          className={cx(
+            'max-w-1/2 shrink-0 truncate text-xs text-muted',
+            // One of several: on a phone their names and "Keep this one" need the room.
+            (detail as ChatDetail).set && 'max-sm:hidden',
+          )}
+        >
           {own
             ? (chat.repository ?? project)
             : [chat.ownerName, project].filter(Boolean).join(' · ')}
@@ -346,7 +354,7 @@ function ChatView({ id }: { id: string }) {
               deleted={!!erasesAt}
               own={own}
               onDecided={res.reload}
-              onEdit={own && !busy ? (text) => send({ text, editOf: e.id }) : undefined}
+              onEdit={canEdit(e, own) && !busy ? (text) => send({ text, editOf: e.id }) : undefined}
               onShow={show}
               branch={i === lastChange && !erasesAt ? branch : undefined}
               onGithub={!!branch}
@@ -530,7 +538,7 @@ function ChatView({ id }: { id: string }) {
                   : undefined
               }
               names={() => namesIn(entries.flatMap((e) => ('text' in e && e.text ? [e.text] : [])))}
-              note={project && readers(project, auth === 'required' && !founder)}
+              note={project && readers(project, auth === 'required' && !founder, chat.letIn?.name)}
             >
               {options.data && (
                 <ModelMenu ais={ais} value={chosen} agreed={chat.picks} onChange={setPick} />

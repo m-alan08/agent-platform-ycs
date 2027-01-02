@@ -7,7 +7,7 @@ import { api } from '@/lib/api';
 import { stateLine } from '@/lib/chats';
 import { useIdentity } from '@/lib/identity';
 import { useResource } from '@/lib/live';
-import { WHY, needsOf, prNeeds, wanted } from '@/lib/needs';
+import { WHY, askedBack, needsOf, prNeeds, wanted } from '@/lib/needs';
 import { stoppedOf } from '@/lib/schedules';
 import { NotifyMe, useAttention } from './attention';
 import { NeedRow } from './need-row';
@@ -90,7 +90,9 @@ export function NeedsYou({ alone }: { alone: boolean }) {
         ))}
         {shown.map(({ chat, why }) => {
           const row = { chat, me: me!.id, onDone: chats.reload };
-          return why === 'asks' ? (
+          return why === 'asks' && askedBack(chat) ? (
+            <AskedBack key={chat.id} chat={chat} />
+          ) : why === 'asks' ? (
             <Asks key={chat.id} {...row} />
           ) : why === 'paused' ? (
             <Overlap key={chat.id} {...row} />
@@ -173,6 +175,23 @@ function Asks({ chat, me, onDone }: Row) {
         </p>
       )}
     </NeedRow>
+  );
+}
+
+/**
+ * Asked to fix its pull request by "Keep this pull request green", its AI changed nothing: what it
+ * answered instead, which its person answers in the chat.
+ */
+function AskedBack({ chat }: { chat: ChatListItem }) {
+  const detail = useResource(`chat:${chat.id}:`, () => api.getChat(chat.id));
+  const answer = detail.data?.entries.findLast((e) => e.type === 'answer')?.text.trim();
+  return (
+    <NeedRow
+      mark="needs"
+      title={chat.title}
+      text={answer || (chat.pullRequest && prNeeds(chat.pullRequest))}
+      href={`/chats/${chat.id}`}
+    />
   );
 }
 

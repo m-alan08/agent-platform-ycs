@@ -157,6 +157,8 @@ function waitingQuestions(ctx: Ctx, projects: string, name: (id: string) => stri
     ctx,
     `rowid IN (SELECT rowid FROM agent_questions WHERE state = 'waiting' AND created_at > ?
        AND from_chat_id IS NOT NULL AND to_chat_id IS NOT NULL
+       -- What a person asked themselves is no work of an AI, and is theirs (question-store.ts).
+       AND json_extract(doc, '$.askedBy') IS NOT NULL
        AND project_id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC LIMIT ${MAX_WORK})`,
     from,
     projects,
@@ -196,9 +198,13 @@ export function teamExchanges(ctx: Ctx, p: Principal): TeamExchange[] {
   const questions = questionsWhere(
     ctx,
     `rowid IN (SELECT rowid FROM agent_questions
-       WHERE project_id IN (SELECT value FROM json_each(?)) AND post_id IS NULL
+       WHERE project_id IN (SELECT value FROM json_each(?1)) AND post_id IS NULL
+         -- What a person typed in their own chat is for the two of them and the owner (isPrivate).
+         AND (json_extract(doc, '$.askedBy') IS NOT NULL OR ?2 = 'owner' OR ?3 IN (from_owner_id, to_owner_id))
        ORDER BY created_at DESC LIMIT ${MAX_EXCHANGES})`,
     projects,
+    p.kind === 'human' ? p.role : '',
+    p.developerId,
   ).map((q: Question): TeamExchange => ({
     id: q.id,
     kind: 'question',
