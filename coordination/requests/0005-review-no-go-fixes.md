@@ -713,6 +713,13 @@ cancellation came, by Claude Code's own log, and the run was over 1.8 seconds la
 ([record](../evidence/0005-live-cancel.record.json), [details](../evidence/0005-live-cancel.details.md),
 [what it does not say](../../docs/acceptance.md#the-fourth-live-stage)).
 
+**2027-01-01, Codex, on `09f7a17`, as the founder passed it on: GO for pushing and merging, no findings.** That is the plan usage in
+objective runs (protocol 1.34.0). Codex read the code and did not run the tests. The founder merged it as `e6e5833`.
+
+**2027-01-01, Codex, on `940d12f`, as the founder passed it on: GO for pushing and merging. Milestone 2 is done, by its stated "done
+when" conditions.** No live run has reached a plan limit: the stop at the limit is shown by tests with scripted providers only. Codex
+did not run the test suite again. The founder merged it as `d654159`.
+
 - [x] GO or NO-GO for `main`: GO on `264907f`
 - [x] GO or NO-GO for the live stage `review`: GO on `264907f`, and it has run
 - [ ] The change that came to `main` beside it, `d1a2925`: a worker that dies while the model answers, one that finishes late. A run cancelled
@@ -720,7 +727,7 @@ cancellation came, by Claude Code's own log, and the run was over 1.8 seconds la
 - [x] GO or NO-GO for the live stage `whole`: GO on `9a09863`, and it has run
 - [x] GO or NO-GO for a second run of `whole`: GO on `9a09863`, with `--crash`
 - [x] The second run of `whole`: passed at `9a09863`
-- [x] Whether milestone 2 is done: not yet
+- [x] Whether milestone 2 is done: not yet on `9b2dbaf`, yes on `940d12f`
 - [x] GO or NO-GO for the live stage `cancel`: GO on `9a09863`
 - [x] The live stage `cancel`: passed at `9a09863`
-- [ ] Plan usage in objective runs, the last open point of milestone 2
+- [x] Plan usage in objective runs, the last open point of milestone 2: GO on `09f7a17`, merged as `e6e5833`

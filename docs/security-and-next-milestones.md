@@ -238,7 +238,8 @@ In this order. Each ends with evidence, not with code.
    - **So far** (2026-12-29): stage 2 found 3 of 3, and stage 3 passed twice in a row, and the owner's cancellation passed live.
      Since 2027-01-01 (protocol 1.34.0) objective runs report plan usage and stop at 98 % of the 5-hour window, or when
      the week is used up. That is shown by tests with scripted providers: no live run has reached a limit yet.
-     **Open:** Codex's verdict on whether this milestone is done.
+     **Done on 2027-01-01:** Codex's verdict at `940d12f`, by the conditions above
+     ([request 0005](../coordination/requests/0005-review-no-go-fixes.md)).
 3. **Plans that know the code, then two people.**
    - The planner gets a read-only checkout at the base commit, as reviews already do. The owner sees
      tasks, assumptions and open questions, and starts them. This changes `packages/protocol`, so it is announced.
