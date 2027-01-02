@@ -38,6 +38,7 @@
     "test:e2e:rounds": "tsx tests/e2e/rounds.e2e.ts",
     "test:e2e:team": "tsx tests/e2e/team.e2e.ts",
     "test:e2e:features-team": "tsx tests/e2e/features-team.e2e.ts",
+    "test:e2e:features-own": "tsx tests/e2e/features-own.e2e.ts",
     "test:e2e:behaviour": "tsx tests/e2e/dashboard-behaviour.e2e.ts",
     "test:e2e:app": "tsx tests/e2e/app.e2e.ts",
     "test:e2e:ux": "tsx tests/e2e/ux-rules.e2e.ts",

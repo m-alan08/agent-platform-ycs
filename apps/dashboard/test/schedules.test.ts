@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatListItem, ChatSchedule } from '@ycs/protocol';
-import { isAway } from '../src/lib/by-repository';
+import { awayLabel, isAway } from '../src/lib/by-repository';
 import {
   alsoChoices,
   localValue,
@@ -80,5 +80,14 @@ describe('the same message to several AIs', () => {
     // Not while it is open, or still at work.
     expect(isAway(chat({ kept: false }), '/chats/c1')).toBe(false);
     expect(isAway(chat({ kept: false, status: { state: 'working' } }), '/')).toBe(false);
+  });
+
+  it('the fold that holds it does not call it merged', () => {
+    const chat = (more: object) => ({ id: 'c1', ...more }) as ChatListItem;
+    expect(awayLabel([chat({ landed: 'merged' }), chat({ landed: 'closed' })])).toBe('Merged');
+    expect(awayLabel([chat({ kept: false })])).toBe('Not kept');
+    expect(awayLabel([chat({ kept: false }), chat({ landed: 'merged' })])).toBe('Put away');
+    // Merged counts, whatever was kept.
+    expect(awayLabel([chat({ kept: false, landed: 'merged' })])).toBe('Merged');
   });
 });

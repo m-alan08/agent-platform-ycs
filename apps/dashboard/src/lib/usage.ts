@@ -114,13 +114,15 @@ export function usageRows(
   if (!u) return [];
   const kind = kindOf(ai);
   const order = { five_hour: 0, week: 1, other: 2 };
+  // At its limit nothing is left to use up: an estimate beside "Limit reached" would say otherwise.
+  const pace = u.state === 'limited' ? undefined : ai.pace;
   const plan = [...(u.windows ?? [])]
     .sort((a, b) => order[a.kind] - order[b.kind])
     .map((w) => {
       if (!running(w, now)) return fresh(nameOf(kind, w), w, now);
-      const pace = paceOf(w, ai.pace, now);
+      const paced = paceOf(w, pace, now);
       // One or the other: "used up before the reset" and "much is left" do not go together.
-      return { ...row(nameOf(kind, w), w, now), ...(pace.pace ? pace : leftOf(w, u, now)) };
+      return { ...row(nameOf(kind, w), w, now), ...(paced.pace ? paced : leftOf(w, u, now)) };
     });
   const models = (u.models ?? [])
     .filter((m) => running(m, now))

@@ -339,7 +339,8 @@ export function Composer({
         />
         <div className="flex items-center gap-1">
           <AddFiles to={attached} disabled={!me} />
-          <div className="flex min-w-0 flex-1 items-center gap-1">{children}</div>
+          {/* On a phone the choices take a second line before their names are cut to a letter. */}
+          <div className="flex min-w-0 flex-1 items-center gap-1 max-sm:flex-wrap">{children}</div>
           <DictateButton of={speech} disabled={!me} />
           {onLater && !!text.trim() && !attached.files.length && !speaks && (
             <SendLater
@@ -552,7 +553,11 @@ function useDraft(me: string | undefined) {
   now.current = text;
   const draft = {
     /** The box only: what was typed is kept until it has been accepted. */
-    empty: () => setText(''),
+    empty: () => {
+      // At once, and not at the next drawing: whoever forgets it right after must see it empty.
+      now.current = '';
+      setText('');
+    },
     /** It was accepted. What has been typed since stays. */
     forget: () => {
       if (!now.current) sessionStorage.removeItem(key);

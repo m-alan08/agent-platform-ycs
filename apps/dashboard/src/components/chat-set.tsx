@@ -24,7 +24,10 @@ export function ChatSet({
   return (
     <nav aria-label="The same message to several AIs" className="flex shrink-0 items-center gap-2">
       <p className="text-xs text-muted">
-        {at + 1} of {set.length} ·{' '}
+        {/* On a phone the names say it: the title of the chat needs the room. */}
+        <span className="max-sm:hidden">
+          {at + 1} of {set.length} ·{' '}
+        </span>
         {set.map((m, i) => (
           <span key={m.chatId}>
             {i > 0 && ' / '}

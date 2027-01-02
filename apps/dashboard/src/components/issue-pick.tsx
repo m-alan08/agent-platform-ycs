@@ -65,7 +65,7 @@ export function IssuePick({
     );
   if (!all.data?.issues.length) return null;
   return (
-    <div ref={root} className="relative shrink-0">
+    <div ref={root} className="relative shrink-0 max-sm:static">
       <button
         ref={button}
         type="button"

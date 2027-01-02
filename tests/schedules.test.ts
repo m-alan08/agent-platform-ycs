@@ -84,6 +84,8 @@ describe('a message that is sent once, later', () => {
     expect(await w.answer(x.claude)).toMatchObject({
       prompt: expect.stringContaining('Person: Run the nightly checks'),
     });
+    // Answered: the list does not keep it as if it were still to be sent until the clock turns.
+    expect(await x.mine()).toEqual([]);
     x.tick();
     expect(await x.mine()).toEqual([]);
     expect(await x.chats()).toHaveLength(1);

@@ -46,6 +46,7 @@ import { EditMessage, SmallButton, Versions } from '@/components/versions';
 import { useAttention } from '@/components/attention';
 import { appName } from '@/lib/apps';
 import { api } from '@/lib/api';
+import { cx } from '@/lib/format';
 import { namesIn } from '@/lib/dictation';
 import {
   type Pick,
@@ -300,7 +301,13 @@ function ChatView({ id }: { id: string }) {
           hasParts={!!Object.keys(parts).length}
           onChange={res.reload}
         />
-        <p className="max-w-1/2 shrink-0 truncate text-xs text-muted">
+        <p
+          className={cx(
+            'max-w-1/2 shrink-0 truncate text-xs text-muted',
+            // One of several: on a phone their names and "Keep this one" need the room.
+            (detail as ChatDetail).set && 'max-sm:hidden',
+          )}
+        >
           {own
             ? (chat.repository ?? project)
             : [chat.ownerName, project].filter(Boolean).join(' · ')}

@@ -90,6 +90,9 @@ export function BranchChanges({
   const [error, setError] = useState<string | null>(null);
   // Said once "Push" is clicked. The next click pushes.
   const [warned, setWarned] = useState(false);
+  // What they just switched, until the server's word is there: the box does not jump back meanwhile.
+  const [green, setGreen] = useState<boolean | null>(null);
+  useEffect(() => setGreen(null), [keepGreen]);
   const pr = b.pullRequest;
   const undecided = !!pr && pr.state !== 'merged';
   useEffect(() => {
@@ -213,15 +216,19 @@ export function BranchChanges({
             >
               <input
                 type="checkbox"
-                checked={!!keepGreen}
+                checked={green ?? !!keepGreen}
                 onChange={(e) => {
                   setError(null);
+                  setGreen(e.target.checked);
                   void api
                     .updateChat(chatId, {
                       as: { kind: 'human', id: me },
                       keepGreen: e.target.checked,
                     })
-                    .then(onChange, (x: Error) => setError(x.message));
+                    .then(onChange, (x: Error) => {
+                      setGreen(null);
+                      setError(x.message);
+                    });
                 }}
               />
               Keep this pull request green

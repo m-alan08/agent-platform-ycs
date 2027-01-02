@@ -163,6 +163,19 @@ describe('when a limit is used up at this pace', () => {
       )[0]!.pace,
     ).toBeUndefined();
   });
+
+  it('says nothing once the AI is at its limit: there is nothing left to use up', () => {
+    const rows = usageRows(
+      {
+        provider: 'claude-code',
+        usage: usage({ state: 'limited', resetsAt: at(4), windows }),
+        pace: [{ kind: 'five_hour', usedUpAt: at(1) }],
+      },
+      NOW,
+    );
+    expect(rows[0]).toMatchObject({ label: 'Limit reached' });
+    expect(rows.map((r) => r.pace)).toEqual([undefined, undefined, undefined]);
+  });
 });
 
 describe('a lot left shortly before a limit resets', () => {

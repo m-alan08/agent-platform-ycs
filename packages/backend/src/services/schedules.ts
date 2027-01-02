@@ -159,8 +159,20 @@ export function listSchedules(ctx: Ctx, as: string | undefined): ScheduleList {
         id,
         p?.workspaceId ?? null,
       ),
-    ).map((s) => shown(ctx, s)),
+    )
+      .filter((s) => !isOver(ctx, s))
+      .map((s) => shown(ctx, s)),
   };
+}
+
+/**
+ * Sent once and answered: over, though the clock has not taken it away yet. One whose answer failed
+ * is not: it stays for its person to see.
+ */
+function isOver(ctx: Ctx, s: Saved): boolean {
+  if (s.repeat !== 'once' || !s.sentIn || s.nextAt) return false;
+  const { s: settled, pending } = settle(ctx, s);
+  return !pending && settled.failures === s.failures;
 }
 
 export function createSchedule(ctx: Ctx, input: unknown): ChatSchedule {
