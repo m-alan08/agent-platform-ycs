@@ -147,6 +147,15 @@ field for prompts, transcripts, or file contents. Commands are secret-redacted s
 
 ## Changelog
 
+### 1.36.0 (additive: an answer to "Keep this pull request green" that changed nothing)
+
+- `ChatPullRequest.asksYou` (optional boolean): "Keep this pull request green" asked the chat's AI about this commit
+  and its answer changed nothing (as the server saw: the run succeeded, no push followed). The answer waits for its
+  person; the AI is not asked again for this commit. Gone once the person writes in the chat, and with the next
+  commit. On `ChatBranch.pullRequest` and `ChatListItem.pullRequest`.
+- Server behaviour, no schema change: one Slack line about the week on Monday (UTC) for a project with Slack
+  connected, counts only.
+
 ### 1.35.0 (additive: the other eleven features of the research list)
 
 Everything is optional or new; an older server answers 404 for the new routes and the dashboard then shows none of it.
